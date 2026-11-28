@@ -1,6 +1,7 @@
 //! The status recon reports to Rex after each frame (#638).
 
 use super::*;
+use crate::program_status::Terminal;
 use base64::Engine as _;
 use std::cell::RefCell;
 
@@ -51,12 +52,25 @@ impl Reports {
             })
             .collect()
     }
+
+    /// The bytes written so far, as text, and empties the record.
+    pub(super) fn raw(&self) -> String {
+        String::from_utf8(std::mem::take(&mut *self.0.borrow_mut())).expect("UTF-8 reports")
+    }
 }
 
 /// `app`, reporting to a record the test reads.
 pub(super) fn reporting(app: App<'static>) -> (App<'static>, Reports) {
+    reporting_to(app, Terminal::Rex)
+}
+
+/// `app`, reporting in `terminal`'s form to a record the test reads.
+pub(super) fn reporting_to(app: App<'static>, terminal: Terminal) -> (App<'static>, Reports) {
     let reports = Reports::default();
-    (app.with_status_reports(Box::new(reports.clone())), reports)
+    (
+        app.with_status_reports(Box::new(reports.clone()), terminal),
+        reports,
+    )
 }
 
 /// One pass of the event loop's frame: draw, then report.
@@ -320,6 +334,28 @@ fn a_late_view_reports_loading_then_idle() {
     app.drain_views();
     frame(&mut app);
     assert_eq!(reports.take(), [idle("b.txt · 1 line")]);
+}
+
+/// In iTerm2, a late view animates the bar: it will end, but does not
+/// know when (#641).
+#[test]
+fn a_late_view_in_iterm2_has_an_indeterminate_bar() {
+    let app = app_over_files(
+        "status_late_iterm2",
+        &[("a.txt", "alpha\n"), ("b.txt", "bravo\n")],
+    );
+    let (mut app, reports) = reporting_to(app, Terminal::Iterm2);
+    arrow_to(&mut app, "a.txt");
+    let held = crate::views::pool::double::Held::default();
+    app.loading.executor = Box::new(held.clone());
+    frame(&mut app);
+    reports.raw();
+
+    arrow_to(&mut app, "b.txt");
+    frame(&mut app);
+    let report = reports.raw();
+    assert!(report.contains("detail=loading b.txt"), "{report:?}");
+    assert!(report.ends_with("\x1b]9;4;3\x1b\\"), "{report:?}");
 }
 
 /// `q` that waits for work to end blocks every key but the cancel, so it

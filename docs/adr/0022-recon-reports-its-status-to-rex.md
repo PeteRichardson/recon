@@ -80,6 +80,29 @@ stdout is for `--emit`, so a report on stdout would go into a pipe.
   Rex can keep an `idle` record after the program has gone. A `SIGKILL`
   leaves the record, and Rex decides what to do with it.
 
+## Amendment: iTerm2 (#641, 2026-11-28)
+
+iTerm2 does not read OSC 7501. It has OSC 21337 for a session status
+(`status`, `indicator`, `detail`) and OSC 9;4 for a progress bar. recon
+now sends the same status there:
+
+- **`status` is `Idle`, `Working` or `Done`, and `detail` is the
+  message,** with the same base-name rule. A `;` in the message becomes
+  `,`: OSC 21337 separates its fields with `;`, and iTerm2 does not say
+  how to escape one. Control characters become spaces, as for Rex.
+- **The dot shows only when something happens:** none for `idle`, orange
+  (`#ffa500`, iTerm2's own `Working` example) for `working`, and green
+  (`#33cc33`) for `done`.
+- **The bar:** a filter pass gives state 1 with its percent; other busy
+  work gives state 3, a moving bar; open stdin has no bar, as it can stay
+  open for hours. `idle` and `done` stop the bar.
+- **`auto` finds iTerm2 from `TERM_PROGRAM=iTerm.app` or
+  `LC_TERMINAL=iTerm2`,** which ssh can pass on. `TERM_PROGRAM=rex`
+  comes first. `on` with no terminal named sends Rex's form, as before.
+- **`restore_terminal` empties each field that recon sets and stops the
+  bar.** iTerm2 does not say what it does with a status when the program
+  exits.
+
 ## Considered options
 
 - **Detect Rex with the protocol's query, `OSC 7501;?`.** This needs a

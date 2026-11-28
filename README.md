@@ -521,8 +521,21 @@ its status when it exits.
 status = "auto"   # "auto" (the default), "on" or "off"
 ```
 
-`auto` reports only when `TERM_PROGRAM` is `rex`. Use `on` in a Rex pane
-that does not set it, as inside tmux, and `off` to stop the reports.
+`auto` reports only in Rex and iTerm2: when `TERM_PROGRAM` is `rex` or
+`iTerm.app`, or `LC_TERMINAL` is `iTerm2`. Use `on` in a Rex pane that does
+not set it, as inside tmux, and `off` to stop the reports.
+
+### Status in iTerm2
+
+In iTerm2, `recon` gives the same status, and iTerm2 shows it under the tab
+title and in View > Toolbelt > Session Status and Window > Cockpit. The
+title line says `Idle`, `Working` or `Done`, and the Session Status tool
+gives the message, as in `app.log · 3 filters · 1204/88k lines`. While
+`recon` is busy, the tab has an orange dot and a progress bar: the percent
+done of a filter pass, or a moving bar for other work. Open stdin has no
+bar, as it can stay open for hours. When work that took 2 seconds or more
+ends, the dot is green until the next key. `recon` removes its status and
+the bar when it exits. The same `[terminal] status` setting controls this.
 
 ---
 
