@@ -402,6 +402,17 @@ impl Table {
         (table, warnings)
     }
 
+    /// This table with `view` first in every cycle (#651): `--view` in the
+    /// TUI. A view that a cycle holds moves to its front.
+    pub(crate) fn with_first(&self, view: View) -> Self {
+        let mut table = self.clone();
+        for views in table.rows.iter_mut().filter_map(|row| row.views.as_mut()) {
+            views.retain(|known| *known != view);
+            views.insert(0, view);
+        }
+        table
+    }
+
     /// The command behind `view`, for a command view.
     pub(crate) fn command(&self, view: View) -> Option<&Command> {
         match view {
@@ -440,6 +451,26 @@ impl Table {
     /// is reached, so a glob row costs no read.
     pub(crate) fn row_for(&self, path: &Path, head: impl FnOnce() -> Head) -> usize {
         self.first(path, head, |row| row.views.is_some())
+    }
+
+    /// The view batch mode reads `path` in (#651): the first view with
+    /// lines in the file's own `[[filetype]]` row. `None` when only a
+    /// built-in row matches it, or its row has no view with lines: batch
+    /// mode then reads the raw lines, as before.
+    pub(crate) fn batch_view(&self, path: &Path, head: impl FnOnce() -> Head) -> Option<View> {
+        let row = self.row_for(path, head);
+        if !matches!(self.rows[row].matcher, Matcher::User { .. }) {
+            return None;
+        }
+        self.views(row)
+            .iter()
+            .copied()
+            .find(|view| self.has_lines(*view))
+    }
+
+    /// Whether `view` shows lines, which a filter can read: not a picture.
+    pub(crate) fn has_lines(&self, view: View) -> bool {
+        view != View::Image && !self.command(view).is_some_and(Command::is_image)
     }
 
     /// Where `o` sends `path`: the hand-off of the first row that matches

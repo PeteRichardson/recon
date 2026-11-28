@@ -186,6 +186,26 @@ impl Spool {
         lock(&self.shared).lines.take()
     }
 
+    /// Wait for the command to be over, then give all it wrote: batch
+    /// mode's read of a spooled view (#651).
+    ///
+    /// # Errors
+    /// The command was stopped or failed, for the reason given, or its
+    /// file cannot be read again.
+    pub(crate) fn wait_lines(&self) -> Result<Lines, String> {
+        loop {
+            match self.state() {
+                State::Running => thread::sleep(POLL),
+                State::Stopped(reason) => return Err(reason),
+                State::Ended => {
+                    return self
+                        .take_lines()
+                        .ok_or_else(|| "its output cannot be read".to_string());
+                }
+            }
+        }
+    }
+
     /// Kill the command. The lines it wrote stay.
     pub(crate) fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);

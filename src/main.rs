@@ -75,6 +75,10 @@ fn main() -> Result<ExitCode> {
     startup
         .config
         .check_stdin(stdin_is_terminal, batch.is_some())?;
+    // Batch mode checks its view in `batch::run`.
+    if batch.is_none() {
+        startup.put_view_first()?;
+    }
     // `-` in the TUI (#517): batch mode reads stdin itself.
     let stdin_file = if batch.is_none() && startup.config.path_is_stdin() {
         Some(recon::stdin::copy_into(&mut startup.config)?)

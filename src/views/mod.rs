@@ -232,6 +232,40 @@ pub(crate) fn run(job: &Job, cache: Option<&Cache>) -> Done {
     done(contents, shown)
 }
 
+/// The whole of `path` in `view`, for batch mode (#651): its lines, or
+/// why the view failed. No fall back to raw: in a batch run, raw lines are
+/// not what the user asked for. A command whose output goes to a spool is
+/// waited for to its end.
+pub(crate) fn whole_lines(
+    path: &std::path::Path,
+    view: View,
+    table: &Arc<Table>,
+    spooling: &spool::Spooling,
+    index_bytes: u64,
+) -> Result<Arc<crate::lines::Lines>, String> {
+    let job = Job {
+        path: path.to_path_buf(),
+        extent: Extent::Full,
+        table: Arc::clone(table),
+        // `try_view` takes the view as given, and reads no steps.
+        steps: Steps::new(table),
+        px: 0,
+        prefetch: false,
+        icons: crate::filetype::Icons::Off,
+        index_bytes,
+        spooling: spooling.clone(),
+    };
+    let (contents, _, spool) = try_view(&job, view)?;
+    // Raw and table give a binary file's refusal here, not as an error.
+    if let Some(reason) = contents.fallback {
+        return Err(reason);
+    }
+    match spool {
+        Some(spool) => spool.wait_lines().map(Arc::new),
+        None => Ok(contents.lines),
+    }
+}
+
 /// `Trace` for a prefetch, `Debug` for a file the user asked for.
 const fn job_level(job: &Job) -> log::Level {
     if job.prefetch {
@@ -302,6 +336,13 @@ fn log_job(
 ///
 /// A command whose output went to a spool (#573) gives the spool too.
 fn read_view(job: &Job, view: View) -> (Contents, Extent, Option<spool::Spool>) {
+    try_view(job, view).unwrap_or_else(|reason| fall_back(job, reason))
+}
+
+/// [`read_view`] with no fall back: a command or image view that fails
+/// gives its reason, and nothing is read in its place. Batch mode skips
+/// that file (#651).
+fn try_view(job: &Job, view: View) -> Result<(Contents, Extent, Option<spool::Spool>), String> {
     let path = &job.path;
     if let Some(command) = job.table.command(view) {
         let mime = command.output.as_deref();
@@ -316,27 +357,21 @@ fn read_view(job: &Job, view: View) -> (Contents, Extent, Option<spool::Spool>) 
             Ok(command::Output::Spooled(spool)) => (Ok(read::spooled(mime)), Some(spool)),
             Err(reason) => (Err(reason), None),
         };
-        return match contents {
-            Ok(contents) => (contents, Extent::Full, spool),
-            Err(reason) => fall_back(job, reason),
-        };
+        return contents.map(|contents| (contents, Extent::Full, spool));
     }
     if view == View::Image {
-        return match read::image_file(path) {
-            Ok(contents) => (contents, Extent::Full, None),
-            Err(reason) => fall_back(job, reason),
-        };
+        return read::image_file(path).map(|contents| (contents, Extent::Full, None));
     }
     if view == View::Table {
         // The records are the file's own text, so the read is raw's and
         // only the lines are reformatted: a binary file asked for as a
         // table still falls back to hex, as raw does.
         let (contents, extent, _) = read_view(job, View::Raw);
-        return (
+        return Ok((
             read::csv_aligned(contents, crate::csv_fmt::delimiter_for_path(path)),
             extent,
             None,
-        );
+        ));
     }
     let contents = match job.extent {
         Extent::Preview => {
@@ -344,7 +379,7 @@ fn read_view(job: &Job, view: View) -> (Contents, Extent, Option<spool::Spool>) 
         }
         Extent::Full => read::read_lines(path, view, job.index_bytes),
     };
-    (contents, job.extent, None)
+    Ok((contents, job.extent, None))
 }
 
 /// Raw, which is hex for a binary file, in place of a view that failed

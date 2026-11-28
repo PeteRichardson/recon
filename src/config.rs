@@ -332,6 +332,11 @@ pub struct Config {
     #[arg(skip)]
     pub delete_stdin_temp_file: Option<bool>,
 
+    /// `[batch] fail_fast` (#651): see [`Config::fail_fast`]. `None` is
+    /// unset. File-only: the flags are `--fail-fast` and `--no-fail-fast`.
+    #[arg(skip)]
+    pub batch_fail_fast: Option<bool>,
+
     /// `[spool] dir` (#573): where a command view's output goes when it is
     /// too large to keep in memory. `None` is unset: the system's temporary
     /// directory. File-only.
@@ -429,6 +434,35 @@ pub struct Config {
     /// The opposite of `--neighbors`, and wins over it.
     #[arg(long = "no-neighbors")]
     pub no_neighbors: bool,
+
+    /// Ignore the views: read the raw lines of each file.
+    ///
+    /// Batch mode filters and emits the raw lines, not the first view of
+    /// the file's `[[filetype]]` row. The TUI opens each file in raw.
+    #[arg(long)]
+    pub raw: bool,
+
+    /// Show each file in the view NAME, not the first view of its cycle.
+    ///
+    /// NAME is a built-in view (raw, table, hex, image, quicklook) or a name
+    /// in `[commands]`. In batch mode, a file that the view cannot show is
+    /// skipped and counts as failed. In the TUI, `-` steps on through the
+    /// rest of the file's cycle.
+    #[arg(long, value_name = "NAME")]
+    pub view: Option<String>,
+
+    /// In batch mode, stop at the first file that fails: a file that cannot
+    /// be read, or whose view fails. The exit status is 2.
+    ///
+    /// Without it, the run reports each failed file on stderr, goes on to
+    /// the next, and exits 2 at the end. Wins over `[batch] fail_fast`.
+    #[arg(short = 'x', long)]
+    pub fail_fast: bool,
+
+    /// Go on past a failed file. The opposite of `--fail-fast`, and wins
+    /// over it and over `[batch] fail_fast`.
+    #[arg(long = "no-fail-fast")]
+    pub no_fail_fast: bool,
 
     /// Enable a saved filter set at startup, as `NAME` for its `default`
     /// profile or `NAME:LIST` for the filters a comma-separated list of
@@ -667,6 +701,8 @@ pub struct FileConfig {
     pub layout: Option<LayoutConfig>,
     /// `[stdin]`. Same again.
     pub stdin: Option<StdinConfig>,
+    /// `[batch]`. Same again.
+    pub batch: Option<BatchConfig>,
     /// `[spool]`. Same again.
     pub spool: Option<SpoolConfig>,
     /// `[keymap]`. Same again. Handed to `Keymap::new` rather than
@@ -752,6 +788,14 @@ pub struct LayoutConfig {
 pub struct StdinConfig {
     /// See [`Config::delete_stdin_temp_file`].
     pub delete_temp_file: Option<bool>,
+}
+
+/// The `[batch]` table: how a batch run takes a failed file (#651).
+#[derive(Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BatchConfig {
+    /// See [`Config::fail_fast`].
+    pub fail_fast: Option<bool>,
 }
 
 /// The `[spool]` table: where a command view's large output goes (#573).
@@ -944,6 +988,17 @@ pub enum ConfigError {
     LineNumbersNeedLines,
     /// `--follow` with an `--emit` other than `lines` (#493).
     FollowNeedsLines,
+    /// `--raw` with a `--view` other than `raw` (#651): two views.
+    RawWithView(String),
+    /// `--view` naming no view (#651). `known` is every view, for the
+    /// message.
+    UnknownView { name: String, known: Vec<String> },
+    /// `--view` naming a view with no lines, such as `image`, in batch
+    /// mode (#651): there is nothing to filter.
+    ViewWithoutLines(String),
+    /// `--view`, not `raw`, on a batch run that reads the raw lines
+    /// (#651): the flag or input that reads them.
+    ViewOnRawRun(&'static str),
     /// `--follow` with a directory: follow mode follows one file (#493).
     FollowNeedsOneFile,
     /// `-` as `PATH` with an `--emit` other than `lines` (#517). `files`
@@ -1091,6 +1146,23 @@ impl fmt::Display for ConfigError {
             }
             Self::LineNumbersNeedLines => write!(f, "--line-numbers applies to --emit lines"),
             Self::FollowNeedsLines => write!(f, "--follow applies to --emit lines"),
+            Self::RawWithView(view) => write!(f, "--raw cannot be used with --view {view}"),
+            Self::UnknownView { name, known } => {
+                write!(
+                    f,
+                    "unknown view {name:?}; the views are: {}",
+                    known.join(", ")
+                )
+            }
+            Self::ViewWithoutLines(view) => {
+                write!(f, "--view {view} shows no lines, which batch mode needs")
+            }
+            Self::ViewOnRawRun(run) => {
+                write!(
+                    f,
+                    "--view does not apply to {run}, which reads the raw lines"
+                )
+            }
             Self::FollowNeedsOneFile => write!(f, "{FOLLOW_NEEDS_ONE_FILE}"),
             Self::DashNeedsLines => write!(
                 f,
@@ -1363,6 +1435,14 @@ impl Config {
         self.path.as_deref().unwrap_or(CURRENT_DIR)
     }
 
+    /// Whether a batch run stops at its first failed file (#651):
+    /// `--no-fail-fast` says no, then `--fail-fast` says yes, then
+    /// `[batch] fail_fast`, else no.
+    #[must_use]
+    pub fn fail_fast(&self) -> bool {
+        !self.no_fail_fast && (self.fail_fast || self.batch_fail_fast.unwrap_or(false))
+    }
+
     /// Whether the TUI deletes the file `-` was copied into when it quits:
     /// `[stdin] delete_temp_file`, else no (#517).
     #[must_use]
@@ -1439,6 +1519,12 @@ impl Config {
     /// with `--emit lines`. Here rather than as a clap `requires`, because
     /// `requires` can name a flag but not a flag's *value*.
     pub fn check_flags(&self) -> Result<(), ConfigError> {
+        if let Some(view) = &self.view
+            && self.raw
+            && view != "raw"
+        {
+            return Err(ConfigError::RawWithView(view.clone()));
+        }
         if self.line_numbers && self.emit != Some(crate::emit::Emit::Lines) {
             return Err(ConfigError::LineNumbersNeedLines);
         }
@@ -1462,6 +1548,45 @@ impl Config {
             return Err(ConfigError::FollowNeedsOneFile);
         }
         Ok(())
+    }
+
+    /// The view `--view NAME` or `--raw` asks for (#651), from `table`:
+    /// `None` when neither is given. After the mode is known, as
+    /// `check_stdin` is: batch mode refuses a view with no lines, and a
+    /// view on a run that reads the raw lines.
+    pub(crate) fn view_choice(
+        &self,
+        table: &crate::views::cycle::Table,
+        batch: bool,
+    ) -> Result<Option<crate::views::View>, ConfigError> {
+        let name = match (&self.view, self.raw) {
+            (Some(name), _) => name.as_str(),
+            (None, true) => "raw",
+            (None, false) => return Ok(None),
+        };
+        let Some(view) = table.view_named(name) else {
+            return Err(ConfigError::UnknownView {
+                name: name.to_string(),
+                known: table
+                    .every_view()
+                    .map(|view| table.view_name(view).to_string())
+                    .collect(),
+            });
+        };
+        if !batch || view == crate::views::View::Raw {
+            return Ok(Some(view));
+        }
+        if !table.has_lines(view) {
+            return Err(ConfigError::ViewWithoutLines(name.to_string()));
+        }
+        let raw_run = match self.emit {
+            _ if self.follow => "--follow",
+            _ if self.path_is_stdin() => "- as PATH",
+            Some(crate::emit::Emit::Files) => "--emit files",
+            Some(crate::emit::Emit::Cwd) => "--emit cwd",
+            _ => return Ok(Some(view)),
+        };
+        Err(ConfigError::ViewOnRawRun(raw_run))
     }
 
     /// Refuse a read of stdin that cannot work (#517): `-` from a terminal,
@@ -1663,6 +1788,7 @@ impl Config {
             view,
             layout,
             stdin,
+            batch,
             spool,
             keymap,
             warnings,
@@ -1746,6 +1872,13 @@ impl Config {
             && let Some(delete) = delete_temp_file
         {
             self.delete_stdin_temp_file.get_or_insert(*delete);
+        }
+
+        if let Some(BatchConfig {
+            fail_fast: Some(fail_fast),
+        }) = batch
+        {
+            self.batch_fail_fast.get_or_insert(*fail_fast);
         }
 
         if let Some(SpoolConfig { dir: Some(dir) }) = spool {
@@ -2032,6 +2165,83 @@ mod tests {
         }
         let follow = parse_clean(["recon", "--emit", "lines", "-f", "-"]).expect("parses");
         assert!(follow.check_flags().is_ok());
+    }
+
+    /// `--raw` with `--view NAME` asks for two views, and is refused
+    /// (#651); `--raw --view raw` asks for one.
+    #[test]
+    fn raw_with_another_view_is_refused() {
+        let both = parse_clean(["recon", "--raw", "--view", "rexlog", "a.log"]).expect("parses");
+        let err = both.check_flags().expect_err("refused");
+        assert_eq!(err.to_string(), "--raw cannot be used with --view rexlog");
+
+        let raw = parse_clean(["recon", "--raw", "--view", "raw", "a.log"]).expect("parses");
+        assert!(raw.check_flags().is_ok());
+    }
+
+    /// `--view NAME` is checked against the view table at startup (#651):
+    /// an unknown name lists the known ones; batch mode refuses a view with
+    /// no lines, and a view on a run that reads raw lines. The TUI accepts
+    /// all of these. `--raw` is `--view raw`.
+    #[test]
+    fn the_view_flag_is_checked_against_the_table() {
+        use crate::views::View;
+        use crate::views::command::{Command, Commands};
+        use crate::views::cycle::Table;
+        let commands = Commands::of([("cmd", Command::of(&["sh"]))]);
+        let table = Table::build(&[], &commands).0;
+        let choice = |args: &[&str], batch| {
+            let mut argv = vec!["recon"];
+            argv.extend_from_slice(args);
+            parse_clean(argv)
+                .expect("parses")
+                .view_choice(&table, batch)
+                .map_err(|err| err.to_string())
+        };
+
+        assert_eq!(choice(&["a.log"], true), Ok(None));
+        assert_eq!(choice(&["--raw", "a.log"], true), Ok(Some(View::Raw)));
+        assert_eq!(
+            choice(&["--view", "cmd", "a.log"], true),
+            Ok(table.view_named("cmd"))
+        );
+        let unknown = choice(&["--view", "nope", "a.log"], false).expect_err("refused");
+        assert!(
+            unknown.starts_with("unknown view \"nope\"; the views are: raw, table, hex, image")
+                && unknown.contains(", cmd"),
+            "{unknown}"
+        );
+        assert_eq!(
+            choice(&["--view", "image", "a.log"], true),
+            Err("--view image shows no lines, which batch mode needs".to_string())
+        );
+        assert_eq!(
+            choice(&["--view", "image", "a.log"], false),
+            Ok(Some(View::Image))
+        );
+        for (args, flag) in [
+            (&["--view", "cmd", "-f", "a.log"][..], "--follow"),
+            (&["--view", "cmd", "-"][..], "- as PATH"),
+            (
+                &["--view", "cmd", "--emit", "files", "a.log"][..],
+                "--emit files",
+            ),
+            (
+                &["--view", "cmd", "--emit", "cwd", "a.log"][..],
+                "--emit cwd",
+            ),
+        ] {
+            assert_eq!(
+                choice(args, true),
+                Err(format!(
+                    "--view does not apply to {flag}, which reads the raw lines"
+                )),
+            );
+            assert!(choice(args, false).is_ok(), "the TUI shows views: {args:?}");
+            let mut raw = vec!["--view", "raw"];
+            raw.extend_from_slice(&args[2..]);
+            assert!(choice(&raw, true).is_ok(), "{raw:?}");
+        }
     }
 
     /// `--files-from` with `PATH`: two inputs, so clap refuses the pair.
@@ -3640,6 +3850,31 @@ mod tests {
         let mut config = Config::default();
         config.apply(&file);
         assert!(config.delete_stdin_temp_file());
+    }
+
+    /// #651: `-x`/`--fail-fast` stops a batch run at its first failed
+    /// file. `[batch] fail_fast` sets it for every run, the flag wins over
+    /// the file, and `--no-fail-fast` turns it off. Off by default.
+    #[test]
+    fn fail_fast_comes_from_the_flags_then_batch_config() {
+        let resolved = |args: &[&str], toml: Option<&str>| {
+            let mut argv = vec!["recon"];
+            argv.extend_from_slice(args);
+            let mut config = parse_clean(argv).expect("parses");
+            if let Some(toml) = toml {
+                let path = fixture(&format!("fail-fast-{}.toml", args.len()), toml);
+                config.apply(&load_from(&path).expect("a valid [batch]"));
+            }
+            config.fail_fast()
+        };
+        let on = "[batch]\nfail_fast = true\n";
+
+        assert!(!resolved(&[], None));
+        assert!(resolved(&["-x"], None));
+        assert!(resolved(&["--fail-fast"], None));
+        assert!(resolved(&[], Some(on)));
+        assert!(!resolved(&["--no-fail-fast"], Some(on)));
+        assert!(!resolved(&["--fail-fast", "--no-fail-fast"], None));
     }
 
     /// #573: `[spool] dir` is where a command view's spool is made, with a
