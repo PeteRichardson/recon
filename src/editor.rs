@@ -4,8 +4,8 @@
 //!
 //! 1. [`project_root`] — walk up from the file to the enclosing project.
 //! 2. [`split_template`] — turn the user's command template into argv, **once**.
-//! 3. [`substitute`] — fill `{project}` / `{file}` / `{line}` into whole argv
-//!    entries.
+//! 3. [`substitute`] — fill `{project}` / `{file}` / `{line}` / `{column}` into
+//!    whole argv entries.
 //! 4. [`Launcher`] — spawn the result, detached, and report how it went.
 //!
 //! Steps 2 and 3 are separate on purpose, and their order is the whole security
@@ -41,7 +41,7 @@ const PROJECT_MARKERS: [&str; 6] = [
 ];
 
 /// The compiled-in bottom of the `O` ladder.
-pub const DEFAULT_PROJECT_TEMPLATE: &str = "zed {project} {file}:{line}";
+pub const DEFAULT_PROJECT_TEMPLATE: &str = "zed {project} {file}:{line}:{column}";
 
 /// Find the project enclosing `path`.
 ///
@@ -211,16 +211,26 @@ pub fn split_template(template: &str) -> Result<Vec<String>, TemplateError> {
     Ok(argv)
 }
 
+/// Where the editor puts its cursor: `{line}` and `{column}`, both 1-based.
+///
+/// `column` counts characters, not bytes (#454): Zed, VS Code and Sublime
+/// Text count `file:line:column` that way, and recon's own cursor does too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub line: usize,
+    pub column: usize,
+}
+
 /// Fill the placeholders in each argv entry.
 ///
-/// Substitution is a **single left-to-right pass** rather than three
-/// `str::replace` calls, and that is load-bearing twice over:
+/// Substitution is a **single left-to-right pass** rather than one
+/// `str::replace` call per placeholder, and that is load-bearing twice over:
 ///
 /// - Text that has just been substituted in is never re-scanned, so a file
 ///   literally named `{line}` is passed through instead of being replaced by
 ///   the cursor's line number.
-/// - An unrecognised `{placeholder}` is copied verbatim, because only the three
-///   known names are ever consumed. Silently emptying it would turn
+/// - An unrecognised `{placeholder}` is copied verbatim, because only the known
+///   names are ever consumed. Silently emptying it would turn
 ///   `code --goto {ln}` into `code --goto` and leave the user hunting for a
 ///   typo the tool had already noticed.
 ///
@@ -233,25 +243,30 @@ pub fn split_template(template: &str) -> Result<Vec<String>, TemplateError> {
 /// filesystem holds rather than a `U+FFFD` rendering that names a file which
 /// does not exist. The template itself is text and stays text.
 #[must_use]
-pub fn substitute(argv: &[String], project: &Path, file: &Path, line: usize) -> Vec<OsString> {
-    let line = line.to_string();
-    fill(
-        argv,
-        &[
-            ("project", project.as_os_str()),
-            ("file", file.as_os_str()),
-            ("line", line.as_ref()),
-        ],
-    )
+pub fn substitute(argv: &[String], project: &Path, file: &Path, at: Position) -> Vec<OsString> {
+    fill_at(argv, Some(project), file, at)
 }
 
-/// The argv of a `[[filetype]]` row's `handoff` (#456), with `{file}` and
-/// `{line}` filled in as [`substitute`] fills them. A hand-off has no
-/// `{project}`; one is left as written, as any unknown placeholder is.
+/// The argv of a `[[filetype]]` row's `handoff` (#456), with `{file}`,
+/// `{line}` and `{column}` filled in as [`substitute`] fills them. A hand-off
+/// has no `{project}`; one is left as written, as any unknown placeholder is.
 #[must_use]
-pub fn hand_off_command(argv: &[String], file: &Path, line: usize) -> Vec<OsString> {
-    let line = line.to_string();
-    fill(argv, &[("file", file.as_os_str()), ("line", line.as_ref())])
+pub fn hand_off_command(argv: &[String], file: &Path, at: Position) -> Vec<OsString> {
+    fill_at(argv, None, file, at)
+}
+
+/// [`fill`] with the file, the position and, when there is one, the project.
+fn fill_at(argv: &[String], project: Option<&Path>, file: &Path, at: Position) -> Vec<OsString> {
+    let (line, column) = (at.line.to_string(), at.column.to_string());
+    let mut values = vec![
+        ("file", file.as_os_str()),
+        ("line", line.as_ref()),
+        ("column", column.as_ref()),
+    ];
+    if let Some(project) = project {
+        values.push(("project", project.as_os_str()));
+    }
+    fill(argv, &values)
 }
 
 /// The one substitution pass behind [`substitute`], [`hand_off_command`]
@@ -323,9 +338,9 @@ pub fn editor_command(
     template: &str,
     project: &Path,
     file: &Path,
-    line: usize,
+    at: Position,
 ) -> Result<Vec<OsString>, TemplateError> {
-    Ok(substitute(&split_template(template)?, project, file, line))
+    Ok(substitute(&split_template(template)?, project, file, at))
 }
 
 /// The two templates, resolved.
@@ -666,21 +681,28 @@ impl Launcher for ProcessLauncher {
 /// The known-good templates `--print-editor-config` can emit.
 ///
 /// The GUI four come straight from each editor's documented "open at line" CLI.
+/// Three also take `{column}`; `idea` does not yet, as no test has confirmed
+/// whether its `--column` counts from 0 or 1 (#454). The `-nvim` forms stay on
+/// `+{line}`: nvim's own column counts bytes, `{column}` counts characters.
 /// The terminal entries open a *new window* and so need no terminal handover at
 /// all: recon's own screen is never touched, which is why terminal editors need
 /// no special support beyond a different string here.
 const FLAVOURS: &[(&str, &str, &str)] = &[
     // (name, project template, file template)
-    ("zed", "zed {project} {file}:{line}", "zed {file}:{line}"),
+    (
+        "zed",
+        "zed {project} {file}:{line}:{column}",
+        "zed {file}:{line}:{column}",
+    ),
     (
         "vscode",
-        "code {project} -g {file}:{line}",
-        "code -g {file}:{line}",
+        "code {project} -g {file}:{line}:{column}",
+        "code -g {file}:{line}:{column}",
     ),
     (
         "sublime",
-        "subl {project} {file}:{line}",
-        "subl {file}:{line}",
+        "subl {project} {file}:{line}:{column}",
+        "subl {file}:{line}:{column}",
     ),
     (
         "idea",
@@ -802,7 +824,8 @@ pub fn print_editor_config(
     Ok(format!(
         "# recon editor templates ({name})\n\
          # Paste into ~/.config/recon/config.toml — recon never writes it for you.\n\
-         # {{project}} = project root, {{file}} = the file, {{line}} = the cursor's line.\n\
+         # {{project}} = project root, {{file}} = the file, {{line}} = the cursor's line,\n\
+         # {{column}} = the cursor's column (1-based, in characters).\n\
          # `O` runs `project`. `o` runs `file` for a text file that no [[filetype]] row hands off.\n\
          [editor]\n\
          project = {}\n\
@@ -1138,38 +1161,8 @@ mod tests {
     }
 
     fn command_raw(template: &str, project: &Path, file: &Path, line: usize) -> Vec<OsString> {
-        editor_command(template, project, file, line).expect("template builds a command")
-    }
-
-    /// The documented table, asserted as exact argv. This is the whole of
-    /// "editor support" that can be tested without launching anything.
-    #[test]
-    fn every_known_good_template_produces_its_documented_argv() {
-        let cases: &[(&str, &[&str])] = &[
-            (
-                "zed {project} {file}:{line}",
-                &["zed", "/proj", "/proj/src/lib.rs:42"],
-            ),
-            (
-                "code {project} -g {file}:{line}",
-                &["code", "/proj", "-g", "/proj/src/lib.rs:42"],
-            ),
-            (
-                "subl {project} {file}:{line}",
-                &["subl", "/proj", "/proj/src/lib.rs:42"],
-            ),
-            (
-                "idea --line {line} {file}",
-                &["idea", "--line", "42", "/proj/src/lib.rs"],
-            ),
-        ];
-        for (template, expected) in cases {
-            assert_eq!(
-                command(template, "/proj", "/proj/src/lib.rs", 42),
-                *expected,
-                "template {template:?}"
-            );
-        }
+        editor_command(template, project, file, Position { line, column: 1 })
+            .expect("template builds a command")
     }
 
     /// The reason splitting happens before substitution. A space in a path can
@@ -1289,6 +1282,78 @@ mod tests {
         );
     }
 
+    /// `{column}` is the cursor's column, filled in as `{line}` is (#454).
+    #[test]
+    fn the_column_placeholder_is_the_cursors_column() {
+        let argv = editor_command(
+            "zed {file}:{line}:{column}",
+            Path::new("/p"),
+            Path::new("/p/a.rs"),
+            Position {
+                line: 3,
+                column: 17,
+            },
+        )
+        .expect("template builds a command");
+        assert_eq!(argv, ["zed", "/p/a.rs:3:17"]);
+    }
+
+    /// The documented GUI flavours, both templates, asserted as exact argv.
+    /// This is the whole of "editor support" that can be tested without
+    /// launching anything. Zed, VS Code and Sublime Text open at the cursor's
+    /// column (#454); `idea` keeps `--line` only, as its `--column` unit is
+    /// not confirmed.
+    #[test]
+    fn every_gui_flavour_produces_its_documented_argv() {
+        let at = Position {
+            line: 42,
+            column: 7,
+        };
+        let cases: &[(&str, &[&str], &[&str])] = &[
+            (
+                "zed",
+                &["zed", "/proj", "/proj/src/lib.rs:42:7"],
+                &["zed", "/proj/src/lib.rs:42:7"],
+            ),
+            (
+                "vscode",
+                &["code", "/proj", "-g", "/proj/src/lib.rs:42:7"],
+                &["code", "-g", "/proj/src/lib.rs:42:7"],
+            ),
+            (
+                "sublime",
+                &["subl", "/proj", "/proj/src/lib.rs:42:7"],
+                &["subl", "/proj/src/lib.rs:42:7"],
+            ),
+            (
+                "idea",
+                &["idea", "--line", "42", "/proj/src/lib.rs"],
+                &["idea", "--line", "42", "/proj/src/lib.rs"],
+            ),
+        ];
+        let (project, file) = (Path::new("/proj"), Path::new("/proj/src/lib.rs"));
+        for (name, project_argv, file_argv) in cases {
+            let (_, project_template, file_template) = FLAVOURS
+                .iter()
+                .find(|(flavour, _, _)| flavour == name)
+                .expect("a known flavour");
+            for (template, expected) in
+                [(project_template, project_argv), (file_template, file_argv)]
+            {
+                let argv = editor_command(template, project, file, at).expect("builds");
+                assert_eq!(argv, *expected, "{name}: {template:?}");
+            }
+        }
+    }
+
+    /// The compiled-in default is the zed flavour, so it opens at the column
+    /// as the flavour does.
+    #[test]
+    fn the_default_template_is_the_zed_flavour() {
+        let (_, zed, _) = FLAVOURS[0];
+        assert_eq!(DEFAULT_PROJECT_TEMPLATE, zed);
+    }
+
     #[test]
     fn an_unclosed_brace_is_ordinary_text() {
         assert_eq!(command("zed {fi", "/p", "/p/a.rs", 1), ["zed", "{fi"]);
@@ -1319,8 +1384,8 @@ mod tests {
     #[test]
     fn nothing_configured_yields_the_compiled_in_defaults() {
         let templates = Templates::resolve(None, None, None, None);
-        assert_eq!(templates.project, "zed {project} {file}:{line}");
-        assert_eq!(templates.file, "zed {file}:{line}");
+        assert_eq!(templates.project, "zed {project} {file}:{line}:{column}");
+        assert_eq!(templates.file, "zed {file}:{line}:{column}");
     }
 
     #[test]

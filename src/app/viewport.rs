@@ -302,6 +302,19 @@ impl App<'_> {
         self.document.source_at(row).unwrap_or(row)
     }
 
+    /// The character the cursor is on, 0-based, in the line at
+    /// `cursor_source` (#454). After `$` the cursor is one past the last
+    /// character, and this clamps it back onto that character; an empty line
+    /// is 0.
+    pub(crate) fn cursor_char(&self) -> usize {
+        let len = self
+            .document
+            .lines()
+            .get(self.cursor_source())
+            .map_or(0, |line| line.chars().count());
+        self.view.cursor_col().min(len.saturating_sub(1))
+    }
+
     /// The identifier-shaped word under the cursor, for `*` (#120 §13).
     /// `None` on whitespace, punctuation, past the end of the line, or when
     /// nothing is visible at all (hide mode with an empty visible set):
