@@ -13,6 +13,10 @@
 - **Rex tells you when long work in recon ends.** Before, recon went back to `idle` when work stopped, so you had to look at the tab again and again to see if a large file was ready. Now work that took 2 seconds or more ends with `done` and its result, as in `filtered app.log: 1204 of 88k lines` or `loaded app.log: 88k lines`. Rex marks the tab, and can notify you. The next key in recon goes back to `idle`. Shorter work goes directly back to `idle`, so moves in the explorer make no marks. ([#640](https://github.com/PeteRichardson/recon/issues/640))
 - **iTerm2 shows recon's status.** Before, recon reported its status only to Rex. Now, in iTerm2, the tab shows `Idle`, `Working` or `Done` under its title, an orange dot while recon is busy and a green dot after long work, and a progress bar for a filter pass, or a moving bar for other busy work. The Session Status tool and the Cockpit show the same message that Rex gets. recon removes the status and the bar when it exits. `[terminal] status = "auto"` now finds iTerm2 from `TERM_PROGRAM=iTerm.app` or `LC_TERMINAL=iTerm2`. ([#641](https://github.com/PeteRichardson/recon/issues/641))
 
+### Fixes
+
+- **recon finds iTerm2 with one rule.** Before, the image view used iTerm2's picture protocol when `TERM_PROGRAM` or `LC_TERMINAL` only contained `iTerm`, but the icons and the status reports needed the exact values. So a terminal could get iTerm2 pictures and no iTerm2 icons or status. And `--print-editor-config auto` read only `TERM_PROGRAM`, so inside tmux in iTerm2 it guessed `zed`. Now all four use the values that iTerm2 sets: `TERM_PROGRAM=iTerm.app` or `LC_TERMINAL=iTerm2`. ([#654](https://github.com/PeteRichardson/recon/issues/654))
+
 ## v0.12.0 — 2026-11-23
 
 One set file on the filter path can now carry all that recon needs for a tool: its filters, commands, views and aliases.

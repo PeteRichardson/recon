@@ -139,19 +139,19 @@ fn main() -> Result<ExitCode> {
         if let Ok(size) = terminal.size() {
             log::debug!("terminal: {} columns, {} rows", size.width, size.height);
         }
+        // The variables that name the terminal, read once for the image
+        // protocol and the status reports (#654).
+        let term_program = std::env::var("TERM_PROGRAM").ok();
+        let lc_terminal = std::env::var("LC_TERMINAL").ok();
+        let (term_program, lc_terminal) = (term_program.as_deref(), lc_terminal.as_deref());
         let mut app = App::new(&startup)
             .with_stdin(stdin_file)
             .with_links(links)
-            .with_image_picker(image_picker())
+            .with_image_picker(image_picker(term_program, lc_terminal))
             .with_model(recon::generate::system())
             .with_terminate(terminate);
         // On the screen, as the frames are: stdout is for `--emit` (#638).
-        let term_program = std::env::var("TERM_PROGRAM").ok();
-        let lc_terminal = std::env::var("LC_TERMINAL").ok();
-        if let Some(reporting) = config
-            .terminal_status()
-            .terminal(term_program.as_deref(), lc_terminal.as_deref())
-        {
+        if let Some(reporting) = config.terminal_status().terminal(term_program, lc_terminal) {
             log::debug!("program status: on, {reporting:?}");
             let _ = REPORTING.set(reporting);
             app = app.with_status_reports(Box::new(screen()), reporting);
@@ -595,7 +595,10 @@ fn init_terminal() -> Result<Terminal<CrosstermBackend<io::BufWriter<Screen>>>> 
 /// with `--emit` into a pipe, the question would go into the pipe and no
 /// answer would come. Inside tmux the picture is half-blocks, which need no
 /// passthrough.
-fn image_picker() -> ratatui_image::picker::Picker {
+fn image_picker(
+    term_program: Option<&str>,
+    lc_terminal: Option<&str>,
+) -> ratatui_image::picker::Picker {
     use ratatui_image::picker::Picker;
     if !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         log::debug!("image protocol: half-blocks, as stdin or stdout is not a terminal");
@@ -605,14 +608,8 @@ fn image_picker() -> ratatui_image::picker::Picker {
         log::warn!("the terminal did not say how it draws pictures: {err}");
         Picker::halfblocks()
     });
-    let env = |name| std::env::var(name).ok();
     let (detected, tmux) = (picker.protocol_type(), picker.tmux_detected());
-    let protocol = protocol_for(
-        detected,
-        tmux,
-        env("TERM_PROGRAM").as_deref(),
-        env("LC_TERMINAL").as_deref(),
-    );
+    let protocol = protocol_for(detected, tmux, term_program, lc_terminal);
     log::debug!(
         "image protocol: {protocol:?}, {}",
         if tmux {
@@ -640,8 +637,7 @@ fn protocol_for(
     lc_terminal: Option<&str>,
 ) -> ratatui_image::picker::ProtocolType {
     use ratatui_image::picker::ProtocolType;
-    let iterm2 = term_program.is_some_and(|name| name.contains("iTerm"))
-        || lc_terminal.is_some_and(|name| name.contains("iTerm"));
+    let iterm2 = recon::terminal_name::is_iterm2(term_program, lc_terminal);
     if tmux {
         ProtocolType::Halfblocks
     } else if iterm2 && detected != ProtocolType::Halfblocks {

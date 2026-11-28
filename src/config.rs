@@ -161,7 +161,8 @@ pub struct Config {
     pub clipboard: Option<String>,
 
     /// Print a ready-to-paste `[editor]` stanza and exit. Takes a flavour —
-    /// `zed`, `vscode`, `wezterm-nvim`, … — or `auto` to guess from `$TERM_PROGRAM`.
+    /// `zed`, `vscode`, `wezterm-nvim`, … — or `auto` to guess from `$TERM_PROGRAM`
+    /// and `$LC_TERMINAL`.
     ///
     /// Prints to stdout and changes nothing on disk: copy the stanza into your
     /// `config.toml` yourself.

@@ -29,9 +29,11 @@ impl Setting {
         term_program: Option<&str>,
         lc_terminal: Option<&str>,
     ) -> Option<Terminal> {
-        let named = match (term_program, lc_terminal) {
-            (Some("rex"), _) => Some(Terminal::Rex),
-            (Some("iTerm.app"), _) | (_, Some("iTerm2")) => Some(Terminal::Iterm2),
+        let named = match term_program {
+            Some("rex") => Some(Terminal::Rex),
+            _ if crate::terminal_name::is_iterm2(term_program, lc_terminal) => {
+                Some(Terminal::Iterm2)
+            }
             _ => None,
         };
         match self {

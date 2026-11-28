@@ -783,12 +783,12 @@ pub fn flavour_names() -> impl Iterator<Item = &'static str> {
 /// A guess, and only ever a starting point — the printed snippet is text to
 /// read and edit, not something applied. Falls back to `zed`, which is the
 /// compiled-in default and so the least surprising thing to show.
-fn guess_flavour(term_program: Option<&str>) -> &'static str {
+fn guess_flavour(term_program: Option<&str>, lc_terminal: Option<&str>) -> &'static str {
     match term_program {
         Some("WezTerm") => "wezterm-nvim",
         Some("ghostty") => "ghostty-nvim",
-        Some("iTerm.app") => "iterm-nvim",
         Some("Apple_Terminal") => "terminal-nvim",
+        _ if crate::terminal_name::is_iterm2(term_program, lc_terminal) => "iterm-nvim",
         _ => "zed",
     }
 }
@@ -807,9 +807,10 @@ fn guess_flavour(term_program: Option<&str>) -> &'static str {
 pub fn print_editor_config(
     flavour: &str,
     term_program: Option<&str>,
+    lc_terminal: Option<&str>,
 ) -> Result<String, UnknownFlavour> {
     let wanted = if flavour == "auto" {
-        guess_flavour(term_program)
+        guess_flavour(term_program, lc_terminal)
     } else {
         flavour
     };
@@ -1526,7 +1527,7 @@ mod tests {
     #[test]
     fn every_flavour_prints_a_stanza_the_config_parser_accepts() {
         for (name, _, _) in FLAVOURS {
-            let snippet = print_editor_config(name, None).expect("known flavour");
+            let snippet = print_editor_config(name, None, None).expect("known flavour");
             let parsed: crate::config::FileConfig =
                 toml::from_str(&snippet).unwrap_or_else(|err| {
                     panic!("the {name} snippet is not a valid config file: {err}\n{snippet}")
@@ -1547,22 +1548,28 @@ mod tests {
     #[test]
     fn auto_guesses_from_term_program_and_falls_back_to_zed() {
         assert!(
-            print_editor_config("auto", Some("WezTerm"))
+            print_editor_config("auto", Some("WezTerm"), None)
                 .expect("auto")
                 .contains("wezterm")
         );
         assert!(
-            print_editor_config("auto", Some("iTerm.app"))
+            print_editor_config("auto", Some("iTerm.app"), None)
+                .expect("auto")
+                .contains("iTerm2")
+        );
+        // tmux replaces `TERM_PROGRAM`, but keeps iTerm2's `LC_TERMINAL` (#654).
+        assert!(
+            print_editor_config("auto", Some("tmux"), Some("iTerm2"))
                 .expect("auto")
                 .contains("iTerm2")
         );
         assert!(
-            print_editor_config("auto", Some("Apple_Terminal"))
+            print_editor_config("auto", Some("Apple_Terminal"), None)
                 .expect("auto")
                 .contains("Terminal")
         );
         assert!(
-            print_editor_config("auto", None)
+            print_editor_config("auto", None, None)
                 .expect("auto")
                 .contains("zed")
         );
@@ -1570,7 +1577,7 @@ mod tests {
 
     #[test]
     fn an_unknown_flavour_is_reported_with_the_known_ones() {
-        let err = print_editor_config("emacs", None).expect_err("emacs is not a flavour");
+        let err = print_editor_config("emacs", None, None).expect_err("emacs is not a flavour");
         let rendered = err.to_string();
         assert!(rendered.contains("emacs"), "{rendered}");
         assert!(
