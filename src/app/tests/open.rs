@@ -26,7 +26,7 @@ fn shift_o_opens_the_enclosing_project_at_the_cursors_line() {
         [
             "zed".to_string(),
             absolute(&root),
-            format!("{}:1", absolute(&root.join("logs/log.txt"))),
+            format!("{}:1:1", absolute(&root.join("logs/log.txt"))),
         ]
     );
 }
@@ -46,7 +46,7 @@ fn the_editor_lands_on_the_line_the_cursor_is_on() {
     let argv = launcher.only_command();
     assert_eq!(
         argv.last().expect("a file argument"),
-        &format!("{}:3", absolute(&root.join("logs/log.txt")))
+        &format!("{}:3:1", absolute(&root.join("logs/log.txt")))
     );
 }
 
@@ -353,7 +353,7 @@ fn o_opens_a_text_file_alone_at_the_cursors_line() {
         launcher.only_command(),
         [
             "zed".to_string(),
-            format!("{}:1", absolute(&root.join("logs/log.txt"))),
+            format!("{}:1:1", absolute(&root.join("logs/log.txt"))),
         ]
     );
 }
@@ -389,7 +389,7 @@ fn o_lands_on_the_line_the_cursor_is_on() {
 
     assert_eq!(
         launcher.only_command().last().expect("a file argument"),
-        &format!("{}:3", absolute(&root.join("logs/log.txt")))
+        &format!("{}:3:1", absolute(&root.join("logs/log.txt")))
     );
 }
 
@@ -573,6 +573,61 @@ fn app_on_file(
     (app, absolute(&file))
 }
 
+/// `o` through a hand-off row whose argv is `edit {file}:{line}:{column}`,
+/// on a file whose second line is `body`, with the cursor moved `right`
+/// characters along it. The one argv entry that carries the position.
+fn column_sent_for(fixture: &str, body: &str, right: usize) -> String {
+    let (mut app, file) = app_on_file(
+        fixture,
+        "notes.md",
+        format!("first\n{body}\n").as_bytes(),
+        vec![FileType::with_hand_off(
+            "*.md",
+            &["edit", "{file}:{line}:{column}"],
+        )],
+    );
+    let launcher = record_launches(&mut app, RecordingLauncher::default());
+
+    focus_file_view(&mut app);
+    key(&mut app, KeyCode::Down);
+    for _ in 0..right {
+        key(&mut app, KeyCode::Right);
+    }
+    key(&mut app, KeyCode::Char('o'));
+
+    let argv = launcher.only_command();
+    argv[1]
+        .strip_prefix(&format!("{file}:"))
+        .expect("the position follows the file")
+        .to_string()
+}
+
+/// `{column}` is the cursor's column, 1-based like `{line}` (#454).
+#[test]
+fn o_sends_the_column_the_cursor_is_on() {
+    assert_eq!(column_sent_for("o_column", "alpha beta", 6), "2:7");
+}
+
+/// Characters, not bytes: `é` and `→` are one column each, and so is a
+/// tab — Zed puts its cursor on the same `X` for `2:5` (#454).
+#[test]
+fn the_column_counts_characters_not_bytes() {
+    assert_eq!(column_sent_for("o_column_chars", "\té→éXYZ", 4), "2:5");
+}
+
+/// Past the end of the line, where `$` leaves the cursor, recon clamps the
+/// column to the line's length rather than trust each editor to (#454).
+#[test]
+fn the_column_is_clamped_to_the_end_of_the_line() {
+    assert_eq!(column_sent_for("o_column_end", "abc", 10), "2:3");
+}
+
+/// An empty line has no character to land on; the column is still 1.
+#[test]
+fn the_column_on_an_empty_line_is_one() {
+    assert_eq!(column_sent_for("o_column_empty", "", 3), "2:1");
+}
+
 /// The row's argv runs, with `{file}` and `{line}` filled in and every other
 /// entry as written: a space in an app's name stays in one entry.
 #[test]
@@ -611,7 +666,7 @@ fn a_row_for_another_type_leaves_a_text_file_to_the_editor() {
 
     key(&mut app, KeyCode::Char('o'));
 
-    assert_eq!(launcher.only_command(), ["zed", &format!("{file}:1")]);
+    assert_eq!(launcher.only_command(), ["zed", &format!("{file}:1:1")]);
 }
 
 /// The hand-off sends the file on disk, whatever the view: a step to hex

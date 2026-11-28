@@ -302,8 +302,8 @@ Arguments:
 
 Options:
       --editor <TEMPLATE>
-          Command template `O` runs, e.g. `zed {project} {file}:{line}` [env:
-          RECON_EDITOR]
+          Command template `O` runs, e.g. `zed {project} {file}:{line}:{column}`
+          [env: RECON_EDITOR]
       --file-editor <TEMPLATE>
           Command template `o` runs for a text file that no `[[filetype]]` row
           hands off. Defaults to `--editor` with the `{project}` argument
@@ -2203,8 +2203,8 @@ the names in `[commands]`, in the order that `-` steps through them, and a view 
 not in the list is never shown.
 
 A row can also name a **hand-off**: the app that `o` sends the file to.
-`handoff` is an argv, the program first, with `{file}` and `{line}` filled
-in. It is not given to a shell, so a space in an app's name stays in its own
+`handoff` is an argv, the program first, with `{file}`, `{line}` and
+`{column}` filled in. It is not given to a shell, so a space in an app's name stays in its own
 entry:
 
 ```toml
@@ -3277,27 +3277,34 @@ In v0.1.1 and before, `o` opened the project and `O` the file alone. The keymap 
 ### Configuring it
 
 The editor is a **command template**, not a list of supported editors. recon
-fills in three placeholders and runs the result:
+fills in four placeholders and runs the result:
 
 | Placeholder | Meaning |
 | --- | --- |
 | `{project}` | the project root found by the walk-up |
 | `{file}` | absolute path of the selected file |
 | `{line}` | 1-based cursor line |
+| `{column}` | 1-based cursor column, in characters; past the end of the line it is the last character |
 
-The default is `zed {project} {file}:{line}`. To change it, put a stanza in
+The default is `zed {project} {file}:{line}:{column}`. To change it, put a stanza in
 `config.toml` — `--print-editor-config` writes one for you, on stdout:
 
 ```console
 $ recon --print-editor-config vscode
 # recon editor templates (vscode)
 # Paste into ~/.config/recon/config.toml — recon never writes it for you.
-# {project} = project root, {file} = the file, {line} = the cursor's line.
+# {project} = project root, {file} = the file, {line} = the cursor's line,
+# {column} = the cursor's column (1-based, in characters).
 # `O` runs `project`. `o` runs `file` for a text file that no [[filetype]] row hands off.
 [editor]
-project = 'code {project} -g {file}:{line}'
-file = 'code -g {file}:{line}'
+project = 'code {project} -g {file}:{line}:{column}'
+file = 'code -g {file}:{line}:{column}'
 ```
+
+`{column}` counts characters, as Zed, VS Code and Sublime Text do: a tab, `é`
+and `→` are one column each. The `idea` flavour sends the line only, as its
+`--column` unit is not yet confirmed. The `-nvim` flavours send the line only
+too: nvim counts its columns in bytes.
 
 Bare `--print-editor-config` guesses a flavour from `$TERM_PROGRAM`. The known
 ones are `zed`, `vscode`, `sublime`, `idea`, `terminal-nvim`, `iterm-nvim`,
@@ -3323,7 +3330,7 @@ RECON_EDITOR             recon-specific      RECON_FILE_EDITOR
 config.toml              [editor] project    [editor] file
                                              derive from project, dropping {project}
 $VISUAL / $EDITOR        generic, so it ranks BELOW the config file
-zed {project} {file}:{line}                  zed {file}:{line}
+zed {project} {file}:{line}:{column}         zed {file}:{line}:{column}
 ```
 
 The columns resolve separately, so `[editor] file` beats a `--editor` or

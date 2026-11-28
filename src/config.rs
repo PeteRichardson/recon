@@ -104,7 +104,7 @@ pub struct Config {
     #[arg(value_name = "PATH")]
     pub path: Option<String>,
 
-    /// Command template `O` runs, e.g. `zed {project} {file}:{line}`.
+    /// Command template `O` runs, e.g. `zed {project} {file}:{line}:{column}`.
     ///
     /// Falls back to the `[editor]` stanza in `config.toml`, then `$VISUAL`,
     /// then `$EDITOR`, then a built-in default.

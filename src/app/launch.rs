@@ -38,7 +38,7 @@ impl App<'_> {
             return;
         };
         let argv = match self.loading.hand_off(&file) {
-            HandOff::Argv(argv) => editor::hand_off_command(&argv, &file, self.line_to_open()),
+            HandOff::Argv(argv) => editor::hand_off_command(&argv, &file, self.position_to_open()),
             HandOff::DefaultApp => vec![DEFAULT_APP.into(), file.clone().into_os_string()],
             HandOff::Editor => {
                 let template = self.editor.file.clone();
@@ -94,16 +94,19 @@ impl App<'_> {
         Some(path::lexical_absolute(&selected))
     }
 
-    /// The cursor's line, 1-based: `cursor_source` indexes the document's
-    /// lines, and every editor's `:line` argument counts from one.
-    fn line_to_open(&self) -> usize {
-        self.cursor_source() + 1
+    /// Where the editor puts its cursor, 1-based: `cursor_source` indexes
+    /// the document's lines, `cursor_char` their characters, and every
+    /// editor's `:line` and `:column` count from one.
+    fn position_to_open(&self) -> editor::Position {
+        editor::Position {
+            line: self.cursor_source() + 1,
+            column: self.cursor_char() + 1,
+        }
     }
 
     /// Split and fill an editor template, then start it.
     fn launch_template(&mut self, template: &str, project: &Path, file: &Path) {
-        let line = self.line_to_open();
-        match editor::editor_command(template, project, file, line) {
+        match editor::editor_command(template, project, file, self.position_to_open()) {
             Ok(argv) => self.launch(&argv, file),
             // A template error is the user's typo in a setting, and it can only
             // be reported here: it is not caught at startup, precisely so a bad
