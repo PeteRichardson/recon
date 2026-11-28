@@ -363,6 +363,16 @@ Options:
       --no-neighbors
           With `--emit lines`: leave out the neighbor lines around each match.
           The opposite of `--neighbors`, and wins over it
+      --raw
+          Ignore the views: read the raw lines of each file
+      --view <NAME>
+          Show each file in the view NAME, not the first view of its cycle
+  -x, --fail-fast
+          In batch mode, stop at the first file that fails: a file that cannot
+          be read, or whose view fails. The exit status is 2
+      --no-fail-fast
+          Go on past a failed file. The opposite of `--fail-fast`, and wins over
+          it and over `[batch] fail_fast`
   -s, --set <[+]NAME[:LIST]>
           Enable a saved filter set at startup, as `NAME` for its `default`
           profile or `NAME:LIST` for the filters a comma-separated list of
@@ -3110,6 +3120,33 @@ whole input. Until #517, `-` was the file list that `--files-from -` reads
 now. With `sudo cmd | recon -b -`, run `sudo -v` first: sudo's
 password prompt and recon both want the terminal.
 
+**Views.** `--emit lines` filters the same lines the TUI shows (ADR 0006).
+A file that your own `[[filetype]]` row names is read in the first view of
+its cycle that has lines — an `image` view is passed over — so with a
+`*.log` row that starts at `rexlog3`, `recon -b -s rex *.log` filters and
+emits `rexlog3`'s output. A file that no row of yours names reads raw, as
+before. `--view NAME` reads every file in one view: a built-in view (`raw`,
+`table`, `hex`) or a name in `[commands]`. `--raw` reads the raw lines, as
+`--view raw` does, and with any other `--view` it is refused. An unknown
+name is refused before anything is read, and the error lists the views. So
+is a view with no lines (`--view image`), and a `--view` other than `raw`
+with `--follow`, `-` as `PATH`, `--emit files` or `--emit cwd`: those read
+the raw lines. `--emit files` still matches on the raw file, as the
+explorer's marks do.
+
+A view that fails on a file skips the file:
+`recon: rexlog3 failed on app.log: <reason>` goes to stderr, no line of
+that file is emitted, and the run goes on and exits 2. Batch mode does not
+fall back to the raw lines as the TUI does: raw lines are not what you
+asked for, and a batch run gives you no way to see that and fix it in the
+same run. `-x` (`--fail-fast`) stops the run at the first file that fails —
+a failed view or a file that cannot be read — and `[batch] fail_fast = true`
+in `config.toml` makes that the default; `--no-fail-fast` turns it off again
+for one run.
+
+In the TUI, `--view NAME` puts the view first in every file's cycle: each
+file opens in it, and `-` steps on through the rest.
+
 **Flags.** `--set NAME` enables a saved set with its `default` profile;
 `--set NAME:LIST` turns on the filters of a comma-separated list of profiles
 and filter names instead — `--set errors:default,INFO`. Repeat it for several
@@ -3177,8 +3214,9 @@ A file that cannot be read is reported as it is met — `recon: cannot read
 lines` `… binary file` (`--emit files` scans a binary like any other file, as
 the explorer does; with a code filter on it parses instead, and a
 binary file defines nothing, with no warning) — and skipped: not emitted, not
-counted. The run
-continues and exits **2**, grep's convention for an input that failed. Exit 0
+counted. So is a file whose view fails (see **Views** above). The run
+continues and exits **2**, grep's convention for an input that failed; with
+`-x` it stops at that file and exits 2. Exit 0
 otherwise, empty output included; exit 1 for a refused flag or an unreadable
 `filters.toml`.
 
@@ -3538,7 +3576,7 @@ needs every line's answer at once — see *Code filters*.
   `~/.config/recon/config.toml` on every platform including macOS, under a
   `CLI > env > file > defaults` precedence chain. The settings so far are
   `background` and `warnings` at the top level, the two editor templates
-  below, `[clipboard] command`, `[filters] palette`, `[layout] hide_panes`,
+  below, `[batch] fail_fast`, `[clipboard] command`, `[filters] palette`, `[layout] hide_panes`,
   `[spool] dir`, `[stdin] delete_temp_file`, `[syntax] theme`, `[view] center_jumps`, `[view] minimap`, `[view] scrollbar`, and the action names in
   `[keymap]`; every other key in the file is reported as an unknown key. Settings land one issue at a time
   against github issue #18; see

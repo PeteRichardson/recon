@@ -19,12 +19,16 @@ use crate::path::{file_label, lexical_absolute};
 use crate::scan::{self, Progress};
 use crate::startup::Startup;
 use crate::syntax::KindSet;
+use crate::views::View;
+use crate::views::cycle::Table;
+use crate::views::spool::Spooling;
 use crate::widgets::explorer::sorted_entries;
 use color_eyre::{Result, eyre::eyre};
 use std::fs::File;
 use std::io::{self, BufRead, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 /// The files a batch run reads, and where the list came from.
@@ -36,6 +40,19 @@ pub(crate) struct Inputs {
     /// The size from which a file is read as an index (#51): a test sets
     /// it to a few bytes.
     pub index_bytes: u64,
+}
+
+/// How a batch run reads each file (#651): the view table, and where a
+/// command view's large output goes.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Reading {
+    pub table: Arc<Table>,
+    pub spooling: Spooling,
+    /// `--view NAME`, or `--raw`: the view of every file. `None`: the
+    /// file's own row decides.
+    pub view: Option<View>,
+    /// `--fail-fast`: the first file that fails ends the run.
+    pub fail_fast: bool,
 }
 
 /// Where the input list came from — the summary and `cwd` differ by it.
@@ -64,6 +81,9 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         return Err(eyre!("batch mode needs --emit"));
     };
     let filters = filters_for(startup)?;
+    // Before any input is read, as the filters are: an unknown view or one
+    // this run cannot read stops it here (#651).
+    let view = config.view_choice(&startup.table, true)?;
     // `check_flags` has refused `-` with any `--emit` but `lines`. Stdin
     // is always followed, so `--follow` changes nothing here.
     if config.path_is_stdin() {
@@ -95,9 +115,19 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
             },
         );
     }
+    let reading = Reading {
+        table: Arc::clone(&startup.table),
+        spooling: Spooling {
+            dir: config.spool_dir(std::env::var("HOME").ok().as_deref()),
+            ..Spooling::default()
+        },
+        view,
+        fail_fast: config.fail_fast(),
+    };
     Ok(collect(
         what,
         &inputs,
+        &reading,
         &filters,
         config.line_numbers,
         out,
@@ -142,14 +172,15 @@ fn filters_for(startup: &Startup) -> Result<ActiveFilters> {
 pub(crate) fn collect(
     what: Emit,
     inputs: &Inputs,
+    reading: &Reading,
     filters: &ActiveFilters,
     line_numbers: bool,
     out: &mut impl Write,
     warnings: &mut impl Write,
 ) -> Exit {
     match what {
-        Emit::Lines => collect_lines(inputs, filters, line_numbers, out, warnings),
-        Emit::Files => collect_files(inputs, filters, out, warnings),
+        Emit::Lines => collect_lines(inputs, reading, filters, line_numbers, out, warnings),
+        Emit::Files => collect_files(inputs, reading, filters, out, warnings),
         Emit::Cwd => collect_cwd(inputs, out),
     }
 }
@@ -237,6 +268,7 @@ pub(crate) fn listed_path(line: &[u8]) -> Option<PathBuf> {
 /// file at a time, not the whole output.
 fn collect_lines(
     inputs: &Inputs,
+    reading: &Reading,
     filters: &ActiveFilters,
     line_numbers: bool,
     out: &mut impl Write,
@@ -249,11 +281,14 @@ fn collect_lines(
     let mut written = Ok(());
     let require = require_matcher(filters);
     'files: for path in &inputs.files {
-        let document = match Document::read_with_threshold(path, inputs.index_bytes) {
+        let document = match read_in_view(path, inputs.index_bytes, reading) {
             Ok(document) => document,
-            Err(err) => {
-                warn(warnings, path, &err);
+            Err(failure) => {
+                failure.warn(warnings, path);
                 failed += 1;
+                if reading.fail_fast {
+                    break;
+                }
                 continue;
             }
         };
@@ -283,6 +318,9 @@ fn collect_lines(
             let changed = io::Error::other("it became shorter while it was read");
             warn(warnings, path, &changed);
             failed += 1;
+            if reading.fail_fast {
+                break;
+            }
         }
     }
     let written = written.and_then(|()| out.flush());
@@ -572,6 +610,7 @@ fn write_line(
 /// here.
 fn collect_files(
     inputs: &Inputs,
+    reading: &Reading,
     filters: &ActiveFilters,
     out: &mut impl Write,
     warnings: &mut impl Write,
@@ -608,6 +647,9 @@ fn collect_files(
             Err(err) => {
                 warn(warnings, path, &err);
                 failed += 1;
+                if reading.fail_fast {
+                    break;
+                }
                 continue;
             }
         };
@@ -659,7 +701,8 @@ fn file_matches(path: &Path, matcher: &Matcher) -> io::Result<bool> {
 }
 
 /// Whether any line of `path` is included by `filters`, read and evaluated
-/// as `--emit lines` does it — the rule its match count uses. The whole file
+/// as `--emit lines` reads a file with no view — raw, as the explorer's
+/// marks are, whatever the file's `[[filetype]]` row (ADR 0006). The whole file
 /// is read: a kind the grammar never names anywhere in the file falls back
 /// to keywords (`syntax::code_items`), so no line can answer early.
 ///
@@ -717,6 +760,52 @@ fn collect_cwd(inputs: &Inputs, out: &mut impl Write) -> Exit {
         summary: format!("recon: emitted {}", dir.display()),
         failed: 0,
         written,
+    }
+}
+
+/// Why a file of a batch run gives no lines.
+#[derive(Debug)]
+enum Failure {
+    /// The file cannot be read.
+    Read(io::Error),
+    /// Its view failed (#651), for the reason given.
+    View { name: String, reason: String },
+}
+
+impl Failure {
+    /// `recon: cannot read PATH: reason` or `recon: VIEW failed on PATH:
+    /// reason`, written as the failure is met.
+    fn warn(&self, warnings: &mut impl Write, path: &Path) {
+        match self {
+            Self::Read(err) => warn(warnings, path, err),
+            Self::View { name, reason } => {
+                let _ = writeln!(
+                    warnings,
+                    "recon: {name} failed on {}: {reason}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// `path` as batch mode filters it (#651): in the view `reading` gives
+/// it, else as raw lines.
+fn read_in_view(path: &Path, index_bytes: u64, reading: &Reading) -> Result<Document, Failure> {
+    let table = &reading.table;
+    let view = reading
+        .view
+        .or_else(|| table.batch_view(path, || crate::views::read::head(path)));
+    match view {
+        None | Some(View::Raw) => {
+            Document::read_with_threshold(path, index_bytes).map_err(Failure::Read)
+        }
+        Some(view) => crate::views::whole_lines(path, view, table, &reading.spooling, index_bytes)
+            .map(|lines| Document::for_file(path, lines))
+            .map_err(|reason| Failure::View {
+                name: table.view_name(view).to_string(),
+                reason,
+            }),
     }
 }
 
@@ -858,6 +947,7 @@ mod tests {
                 from: Source::File,
                 index_bytes: document::INDEX_BYTES,
             },
+            &Reading::default(),
             &ActiveFilters::new(),
             false,
             &mut out,
@@ -1160,6 +1250,160 @@ mod tests {
         }
     }
 
+    /// A view table with one `[[filetype]]` row: `*.cmd` files show the
+    /// command `cmd`, which runs `script`.
+    fn command_reading(script: &str) -> Reading {
+        row_reading(&["cmd"], sh(script))
+    }
+
+    /// The command that runs `script` in `sh`.
+    fn sh(script: &str) -> crate::views::command::Command {
+        crate::views::command::Command::of(&["sh", "-c", script])
+    }
+
+    /// A view table with one `[[filetype]]` row: `*.cmd` files show
+    /// `views`, where `cmd` is `command`.
+    fn row_reading(views: &[&str], command: crate::views::command::Command) -> Reading {
+        use crate::views::FileType;
+        use crate::views::command::Commands;
+        let row = FileType::with_view_names("*.cmd", views);
+        Reading {
+            table: Arc::new(Table::build(&[row], &Commands::of([("cmd", command)])).0),
+            ..Reading::default()
+        }
+    }
+
+    /// The lines a batch run over `inputs` emits for the filter `pattern`,
+    /// the number of failed files, and what it wrote to stderr.
+    fn filtered(inputs: &Inputs, reading: &Reading, pattern: &str) -> (Vec<String>, usize, String) {
+        let mut out = Vec::new();
+        let mut warnings = Vec::new();
+        let exit = collect_lines(
+            inputs,
+            reading,
+            &filters_matching(pattern),
+            false,
+            &mut out,
+            &mut warnings,
+        );
+        let (lines, _, failed) = emitted(exit, &out);
+        (lines, failed, String::from_utf8(warnings).expect("utf-8"))
+    }
+
+    /// The lines a batch run filters are the first view of the file's own
+    /// `[[filetype]]` row (#651), as the TUI shows it, not the file's raw
+    /// text.
+    #[test]
+    fn lines_come_from_the_first_view_of_the_files_row() {
+        let inputs = one_file("batch_view_row.cmd", b"raw hit\n");
+        let reading = command_reading("printf 'view hit\\nview miss\\n'");
+
+        let (lines, failed, warnings) = filtered(&inputs, &reading, "hit");
+
+        assert_eq!(lines, ["view hit"]);
+        assert_eq!(failed, 0);
+        assert!(warnings.is_empty(), "{warnings}");
+    }
+
+    /// A view with no lines, such as `image`, is passed over (#651): the
+    /// file's default view is the next one of its row, else raw.
+    #[test]
+    fn the_default_view_passes_over_a_view_with_no_lines() {
+        let inputs = one_file("batch_view_image_first.cmd", b"raw hit\n");
+        let lines_in =
+            |views: &[&str]| filtered(&inputs, &row_reading(views, sh("echo view hit")), "hit").0;
+
+        assert_eq!(lines_in(&["image", "cmd"]), ["view hit"]);
+        assert_eq!(lines_in(&["image"]), ["raw hit"]);
+    }
+
+    /// A command whose output goes to a spool (#573) is read to its end
+    /// (#651): its lines are the file's, and a spool stopped by an error
+    /// is a failed view.
+    #[test]
+    fn a_spooled_view_is_read_to_its_end() {
+        let spooled = |script: &str| row_reading(&["cmd"], sh(script).with_spool(true));
+        let inputs = one_file("batch_view_spooled.cmd", b"raw hit\n");
+        let run = |reading: &Reading| filtered(&inputs, reading, "hit");
+
+        let (lines, failed, _) = run(&spooled("echo one hit; sleep 0.2; echo two hit"));
+        assert_eq!(lines, ["one hit", "two hit"]);
+        assert_eq!(failed, 0);
+
+        let (lines, failed, warnings) = run(&spooled("echo one hit; echo boom >&2; exit 4"));
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(failed, 1);
+        assert!(warnings.ends_with(": boom\n"), "{warnings}");
+    }
+
+    /// A view that fails skips its file (#651): no raw lines stand in for
+    /// it, stderr names the view, the file and the reason, the run goes on
+    /// to the next file, and the failure counts for exit status 2.
+    #[test]
+    fn a_failed_view_skips_its_file_and_the_run_goes_on() {
+        let inputs = from_stdin(
+            "batch_view_fails",
+            &[("a.cmd", "raw hit\n"), ("b.log", "b hit\n")],
+        );
+        let reading = command_reading("echo boom >&2; exit 3");
+
+        let (lines, failed, warnings) = filtered(&inputs, &reading, "hit");
+
+        let b = inputs.files[1].display();
+        assert_eq!(lines, [format!("{b}\tb hit")]);
+        assert_eq!(failed, 1);
+        assert_eq!(
+            warnings,
+            format!("recon: cmd failed on {}: boom\n", inputs.files[0].display())
+        );
+    }
+
+    /// `--view NAME` (#651) reads every file in that view, with or without
+    /// a row of its own; `--raw`, which is `--view raw`, reads the raw
+    /// lines of a file whose row has a command view.
+    #[test]
+    fn the_view_flag_wins_over_the_files_row() {
+        let inputs = from_stdin(
+            "batch_view_flag",
+            &[("a.cmd", "a raw hit\n"), ("b.log", "b raw hit\n")],
+        );
+        let reading = command_reading("echo view hit");
+        let cmd = reading.table.view_named("cmd");
+        let run = |view| {
+            let reading = Reading {
+                view,
+                ..reading.clone()
+            };
+            filtered(&inputs, &reading, "hit")
+                .0
+                .iter()
+                .map(|line| line.rsplit('\t').next().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(run(cmd), ["view hit", "view hit"]);
+        assert_eq!(run(Some(View::Raw)), ["a raw hit", "b raw hit"]);
+    }
+
+    /// With `--fail-fast` (#651), the first file that fails ends the run:
+    /// no later file is read, and the failure counts for exit status 2.
+    #[test]
+    fn fail_fast_stops_the_run_at_the_first_failed_file() {
+        let inputs = from_stdin(
+            "batch_view_fail_fast",
+            &[("a.cmd", "raw hit\n"), ("b.log", "b hit\n")],
+        );
+        let reading = Reading {
+            fail_fast: true,
+            ..command_reading("echo boom >&2; exit 3")
+        };
+
+        let (lines, failed, _) = filtered(&inputs, &reading, "hit");
+
+        assert!(lines.is_empty(), "{lines:?}");
+        assert_eq!(failed, 1);
+    }
+
     /// A large file read from its index (#51) that becomes shorter while
     /// its lines are written: the lines read after it are empty, so the
     /// run warns and counts the file as failed, not as written. More than
@@ -1179,6 +1423,7 @@ mod tests {
 
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &ActiveFilters::new(),
             false,
             &mut out,
@@ -1202,6 +1447,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             false,
             &mut out,
@@ -1223,6 +1469,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             true,
             &mut out,
@@ -1246,6 +1493,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             true,
             &mut out,
@@ -1274,6 +1522,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             false,
             &mut out,
@@ -1301,6 +1550,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             false,
             &mut out,
@@ -1332,6 +1582,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("x"),
             false,
             &mut out,
@@ -1420,7 +1671,13 @@ mod tests {
         let mut warnings = Vec::new();
 
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &filters_matching("hit"), &mut out, &mut warnings);
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &filters_matching("hit"),
+            &mut out,
+            &mut warnings,
+        );
 
         let (lines, summary, failed) = emitted(exit, &out);
         let all = displayed(&inputs);
@@ -1461,7 +1718,13 @@ mod tests {
         let inputs = hosts("batch_files_require");
 
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &hit_from_zeus(), &mut out, &mut Vec::new());
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &hit_from_zeus(),
+            &mut out,
+            &mut Vec::new(),
+        );
 
         let (lines, summary, _) = emitted(exit, &out);
         let all = displayed(&inputs);
@@ -1476,7 +1739,14 @@ mod tests {
         let inputs = hosts("batch_lines_require");
 
         let mut out = Vec::new();
-        let exit = collect_lines(&inputs, &hit_from_zeus(), false, &mut out, &mut Vec::new());
+        let exit = collect_lines(
+            &inputs,
+            &Reading::default(),
+            &hit_from_zeus(),
+            false,
+            &mut out,
+            &mut Vec::new(),
+        );
 
         let (lines, summary, _) = emitted(exit, &out);
         let all = displayed(&inputs);
@@ -1499,7 +1769,13 @@ mod tests {
         inputs.from = Source::Directory(dir.clone());
 
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &filters_matching("hit"), &mut out, &mut Vec::new());
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &filters_matching("hit"),
+            &mut out,
+            &mut Vec::new(),
+        );
 
         let (_, summary, _) = emitted(exit, &out);
         assert_eq!(
@@ -1521,7 +1797,13 @@ mod tests {
         }
         let mut warnings = Vec::new();
         let mut out = Vec::new();
-        collect_files(&inputs, &filters, &mut out, &mut warnings);
+        collect_files(
+            &inputs,
+            &Reading::default(),
+            &filters,
+            &mut out,
+            &mut warnings,
+        );
         let text = String::from_utf8(warnings).expect("utf-8");
         assert!(
             text.contains("recon: file matching off: ") && text.contains("no file is matched"),
@@ -1532,7 +1814,13 @@ mod tests {
         exclude_only.add_excluding("x").expect("valid pattern");
         let mut warnings = Vec::new();
         let mut out = Vec::new();
-        collect_files(&inputs, &exclude_only, &mut out, &mut warnings);
+        collect_files(
+            &inputs,
+            &Reading::default(),
+            &exclude_only,
+            &mut out,
+            &mut warnings,
+        );
         assert!(warnings.is_empty(), "nothing selects is not a failure");
     }
 
@@ -1544,7 +1832,13 @@ mod tests {
         assert!(exclude_only.matcher().is_none(), "sanity: nothing selects");
 
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &exclude_only, &mut out, &mut Vec::new());
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &exclude_only,
+            &mut out,
+            &mut Vec::new(),
+        );
         let (lines, summary, _) = emitted(exit, &out);
         assert_eq!(lines, displayed(&inputs), "nothing to hide against");
         assert_eq!(
@@ -1553,13 +1847,44 @@ mod tests {
         );
 
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &ActiveFilters::new(), &mut out, &mut Vec::new());
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &ActiveFilters::new(),
+            &mut out,
+            &mut Vec::new(),
+        );
         let (lines, summary, _) = emitted(exit, &out);
         assert_eq!(lines, displayed(&inputs));
         assert_eq!(
             summary,
             "recon: emitted 3 files of 3 inputs, hide mode, no filter"
         );
+    }
+
+    /// `--fail-fast` (#651) applies to `--emit files` too: a file that
+    /// cannot be read ends the run.
+    #[test]
+    fn files_with_fail_fast_stop_at_an_unreadable_input() {
+        let mut inputs = three_logs("batch_files_fail_fast");
+        let missing = lexical_absolute(&fixture_path("batch_files_fail_fast").join("missing.log"));
+        inputs.files.insert(1, missing);
+        let reading = Reading {
+            fail_fast: true,
+            ..Reading::default()
+        };
+
+        let mut out = Vec::new();
+        let exit = collect_files(
+            &inputs,
+            &reading,
+            &filters_matching("hit"),
+            &mut out,
+            &mut Vec::new(),
+        );
+        let (lines, _, failed) = emitted(exit, &out);
+        assert_eq!(lines, [inputs.files[0].display().to_string()]);
+        assert_eq!(failed, 1);
     }
 
     #[test]
@@ -1577,7 +1902,13 @@ mod tests {
 
         let mut warnings = Vec::new();
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &filters_matching("hit"), &mut out, &mut warnings);
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &filters_matching("hit"),
+            &mut out,
+            &mut warnings,
+        );
         let (lines, summary, failed) = emitted(exit, &out);
         assert_eq!(warnings_of(&warnings), expected_warnings);
         assert_eq!(lines.len(), 2, "the two readable matches: {lines:?}");
@@ -1586,7 +1917,13 @@ mod tests {
 
         let mut warnings = Vec::new();
         let mut out = Vec::new();
-        let exit = collect_files(&inputs, &ActiveFilters::new(), &mut out, &mut warnings);
+        let exit = collect_files(
+            &inputs,
+            &Reading::default(),
+            &ActiveFilters::new(),
+            &mut out,
+            &mut warnings,
+        );
         let (lines, summary, failed) = emitted(exit, &out);
         assert_eq!(
             warnings_of(&warnings),
@@ -1625,7 +1962,13 @@ mod tests {
         let mut warnings = Vec::new();
         let mut out = Vec::new();
         let (lines, _, failed) = emitted(
-            collect_files(&inputs, &filters_matching("hit"), &mut out, &mut warnings),
+            collect_files(
+                &inputs,
+                &Reading::default(),
+                &filters_matching("hit"),
+                &mut out,
+                &mut warnings,
+            ),
             &out,
         );
 
@@ -1652,7 +1995,13 @@ mod tests {
         let mut warnings = Vec::new();
         let mut out = Vec::new();
         let (lines, _, failed) = emitted(
-            collect_files(&inputs, &filters, &mut out, &mut warnings),
+            collect_files(
+                &inputs,
+                &Reading::default(),
+                &filters,
+                &mut out,
+                &mut warnings,
+            ),
             &out,
         );
         assert_eq!(lines, [binary.display().to_string()], "files lists it");
@@ -1662,7 +2011,14 @@ mod tests {
         let mut warnings = Vec::new();
         let mut out = Vec::new();
         let (lines, _, failed) = emitted(
-            collect_lines(&inputs, &filters, false, &mut out, &mut warnings),
+            collect_lines(
+                &inputs,
+                &Reading::default(),
+                &filters,
+                false,
+                &mut out,
+                &mut warnings,
+            ),
             &out,
         );
         assert!(lines.is_empty(), "lines refuses it");
@@ -1713,6 +2069,7 @@ mod tests {
 
         let exit = collect_files(
             &inputs,
+            &Reading::default(),
             &functions_only(ActiveFilters::new()),
             &mut out,
             &mut Vec::new(),
@@ -1737,6 +2094,7 @@ mod tests {
 
         let exit = collect_files(
             &inputs,
+            &Reading::default(),
             &functions_only(filters_matching("hit")),
             &mut out,
             &mut Vec::new(),
@@ -1765,6 +2123,7 @@ mod tests {
         let mut warnings = Vec::new();
         let exit = collect_files(
             &inputs,
+            &Reading::default(),
             &functions_only(ActiveFilters::new()),
             &mut out,
             &mut warnings,
@@ -1815,6 +2174,7 @@ mod tests {
 
         let exit = collect_lines(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             false,
             &mut ClosedPipe,
@@ -1838,6 +2198,7 @@ mod tests {
 
         let exit = collect_files(
             &inputs,
+            &Reading::default(),
             &filters_matching("hit"),
             &mut ClosedPipe,
             &mut warnings,
@@ -1896,6 +2257,7 @@ mod tests {
         let exit = collect(
             Emit::Lines,
             &inputs,
+            &Reading::default(),
             &filters,
             true,
             &mut out,
@@ -1948,6 +2310,7 @@ mod tests {
             collect(
                 Emit::Lines,
                 &inputs,
+                &Reading::default(),
                 &filters,
                 false,
                 &mut out,
@@ -1962,6 +2325,7 @@ mod tests {
             collect(
                 Emit::Files,
                 &inputs,
+                &Reading::default(),
                 &filters,
                 false,
                 &mut out,
@@ -1973,7 +2337,15 @@ mod tests {
 
         let mut out = Vec::new();
         let (lines, _, _) = emitted(
-            collect(Emit::Cwd, &inputs, &filters, false, &mut out, &mut warnings),
+            collect(
+                Emit::Cwd,
+                &inputs,
+                &Reading::default(),
+                &filters,
+                false,
+                &mut out,
+                &mut warnings,
+            ),
             &out,
         );
         assert_eq!(

@@ -55,6 +55,21 @@ impl From<Config> for Startup {
     }
 }
 
+impl Startup {
+    /// Put the TUI's `--view` (or `--raw`) first in every cycle (#651):
+    /// each file opens in it, and `-` steps on through the rest. Batch mode
+    /// takes the view in `batch::run` instead.
+    ///
+    /// # Errors
+    /// The view is unknown.
+    pub fn put_view_first(&mut self) -> Result<(), crate::config::ConfigError> {
+        if let Some(view) = self.config.view_choice(&self.table, false)? {
+            self.table = std::sync::Arc::new(self.table.with_first(view));
+        }
+        Ok(())
+    }
+}
+
 /// What [`start`] decided.
 pub enum Start {
     /// A print command's answer. recon writes `warnings` to stderr, then

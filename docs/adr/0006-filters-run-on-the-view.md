@@ -31,8 +31,15 @@ filters see.
   solved here. A probable solution is to take marks from the view cache of
   ADR 0007 when it has the view. A real solution can change how recon feels
   to use, so it needs its own design.
-- **Batch mode reads raw lines for now.** For the same rule, batch mode
-  will later filter the first text view in the cycle.
+- **Batch mode filters the view too (#651).** For the same rule, batch
+  `--emit lines` filters the first view with lines in the cycle of the
+  user's own `[[filetype]]` row. A file that no user row names reads raw,
+  as before, so a binary file is still skipped. `--view NAME` names one
+  view for every file, and `--raw` turns the views off. A view that fails
+  skips its file, with exit status 2: batch mode does not fall back to raw,
+  because raw lines are not what the user asked for, and in a batch run
+  they cannot see the change and fix it in the same run. The TUI still
+  falls back, and says so. `--emit files` and the scanner still read raw.
 
 ## Considered options
 
