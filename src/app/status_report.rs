@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::App;
 use super::render::status::Total;
 use crate::batch::count;
-use crate::program_status::{self, Status, short_count};
+use crate::program_status::{Status, Terminal, short_count};
 
 /// How long busy work must take for its end to be `done`, not `idle`.
 /// Shorter work is over before the user can look away, and a `done`
@@ -20,6 +20,8 @@ pub(super) const LONG_WORK: Duration = Duration::from_secs(2);
 /// The writer the reports go to, and the last status sent on it.
 pub(super) struct StatusReports {
     sink: Box<dyn Write>,
+    /// The form the reports take.
+    terminal: Terminal,
     last: Option<Status>,
     /// When the busy period began, and the last work in it.
     busy: Option<(Instant, Work)>,
@@ -63,7 +65,7 @@ impl StatusReports {
         if self.last.as_ref() == Some(&status) {
             return;
         }
-        let bytes = program_status::encode(&status);
+        let bytes = self.terminal.encode(&status);
         // A report that cannot be written is lost, not an error: the
         // session goes on, and the next change tries again.
         if let Err(err) = self.sink.write_all(&bytes).and_then(|()| self.sink.flush()) {
@@ -74,12 +76,14 @@ impl StatusReports {
 }
 
 impl App<'_> {
-    /// Report the status to `sink` after each frame. `main` gives the
-    /// screen the frames go to, never stdout: `--emit` writes there.
+    /// Report the status to `sink` after each frame, in the form that
+    /// `terminal` reads. `main` gives the screen the frames go to, never
+    /// stdout: `--emit` writes there.
     #[must_use]
-    pub fn with_status_reports(mut self, sink: Box<dyn Write>) -> Self {
+    pub fn with_status_reports(mut self, sink: Box<dyn Write>, terminal: Terminal) -> Self {
         self.status_reports = Some(StatusReports {
             sink,
+            terminal,
             last: None,
             busy: None,
             done: None,
@@ -156,7 +160,9 @@ impl App<'_> {
             return work(Work::Spool(command), msg, None);
         }
         if self.reading_stdin() {
-            return work(Work::Stdin, format!("reading stdin · {}", lines()), None);
+            // More lines can come for hours, so no end is in sight (#641).
+            let msg = format!("reading stdin · {}", lines());
+            return Some((Work::Stdin, Status::endless(msg)));
         }
         // A file with no answer is work only while a scan is out for it:
         // with no filter that selects, or before the first scan starts,

@@ -147,10 +147,14 @@ fn main() -> Result<ExitCode> {
             .with_terminate(terminate);
         // On the screen, as the frames are: stdout is for `--emit` (#638).
         let term_program = std::env::var("TERM_PROGRAM").ok();
-        if config.terminal_status().reports(term_program.as_deref()) {
-            log::debug!("program status: on");
-            REPORTING.store(true, Ordering::Relaxed);
-            app = app.with_status_reports(Box::new(screen()));
+        let lc_terminal = std::env::var("LC_TERMINAL").ok();
+        if let Some(reporting) = config
+            .terminal_status()
+            .terminal(term_program.as_deref(), lc_terminal.as_deref())
+        {
+            log::debug!("program status: on, {reporting:?}");
+            let _ = REPORTING.set(reporting);
+            app = app.with_status_reports(Box::new(screen()), reporting);
         }
         let exit = app.run(terminal)?;
         restore_terminal()?;
@@ -658,10 +662,11 @@ fn protocol_for(
 /// script-facing: a redirected stderr holds them verbatim (#222).
 static TERMINAL_UP: AtomicBool = AtomicBool::new(false);
 
-/// Set when recon sends program status reports (#638), so that
-/// `restore_terminal` removes the record and the hooks do too: Rex may keep
-/// an `idle` record after the program has gone.
-static REPORTING: AtomicBool = AtomicBool::new(false);
+/// The terminal recon sends program status reports to (#638, #641), so
+/// that `restore_terminal` removes the status and the hooks do too: Rex may
+/// keep an `idle` record after the program has gone, and iTerm2 does not
+/// say what it does.
+static REPORTING: OnceLock<recon::program_status::Terminal> = OnceLock::new();
 
 /// Undo `init_terminal`: leave the alternate screen, stop mouse reports, and
 /// show the cursor.
@@ -679,9 +684,9 @@ fn restore_terminal() -> Result<()> {
     }
     disable_raw_mode()?;
     execute!(screen(), LeaveAlternateScreen, DisableMouseCapture, Show)?;
-    if REPORTING.load(Ordering::Relaxed) {
+    if let Some(reporting) = REPORTING.get() {
         let mut screen = screen();
-        screen.write_all(recon::program_status::CLEAR)?;
+        screen.write_all(reporting.clear())?;
         screen.flush()?;
     }
     Ok(())

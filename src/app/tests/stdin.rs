@@ -71,6 +71,25 @@ fn open_stdin_reports_reading_then_idle_when_it_closes() {
     assert_eq!(reports.take().pop(), Some(idle("<stdin> · 2 lines")));
 }
 
+/// In iTerm2, stdin that is open has no bar: it can stay open for hours,
+/// and a bar that moves for hours says nothing (#641).
+#[test]
+fn open_stdin_in_iterm2_is_working_with_no_bar() {
+    use super::program_status::{frame, reporting_to};
+    use crate::program_status::Terminal;
+    let (app, mut writer, _) = app_over_stdin("stdin_status_iterm2");
+    let (mut app, reports) = reporting_to(app, Terminal::Iterm2);
+    writer.write_all(b"first\nsecond\n").expect("write");
+    until(&mut app, |app| *app.document.lines() == ["first", "second"]);
+    frame(&mut app);
+    let report = reports.raw();
+    assert!(
+        report.contains("detail=reading stdin · 2 lines"),
+        "{report:?}"
+    );
+    assert!(report.ends_with("\x1b]9;4;0\x1b\\"), "{report:?}");
+}
+
 /// The explorer starts hidden, and `e` shows it on the folder the file is
 /// in, with the file selected.
 #[test]
