@@ -244,10 +244,12 @@ fn terminal(host: &Host<'_>) -> Option<Terminal> {
     {
         return Some(Terminal::Bundles);
     }
+    let lc_terminal = (host.env)("LC_TERMINAL");
     match program.as_str() {
-        "iTerm.app" => Some(Terminal::ITerm2),
         "Apple_Terminal" => Some(Terminal::Apple),
-        _ if (host.env)("LC_TERMINAL").as_deref() == Some("iTerm2") => Some(Terminal::ITerm2),
+        name if crate::terminal_name::is_iterm2(Some(name), lc_terminal.as_deref()) => {
+            Some(Terminal::ITerm2)
+        }
         _ => None,
     }
 }

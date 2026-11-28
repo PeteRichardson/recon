@@ -130,6 +130,7 @@ pub fn start() -> Result<Start> {
             stdout: crate::editor::print_editor_config(
                 flavour,
                 std::env::var("TERM_PROGRAM").ok().as_deref(),
+                std::env::var("LC_TERMINAL").ok().as_deref(),
             )?,
             warnings: Vec::new(),
             failed: false,

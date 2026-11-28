@@ -46,6 +46,7 @@ mod startup_report;
 mod stamp;
 pub mod stdin;
 pub mod syntax;
+pub mod terminal_name;
 mod toml_fmt;
 pub mod views;
 pub mod visible;

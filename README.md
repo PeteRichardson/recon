@@ -316,8 +316,9 @@ Options:
       --print-editor-config [<FLAVOUR>]
           Print a ready-to-paste `[editor]` stanza and exit. Takes a flavour —
           `zed`, `vscode`, `wezterm-nvim`, … — or `auto` to guess from
-          `$TERM_PROGRAM` [possible values: auto, zed, vscode, sublime, idea,
-          terminal-nvim, iterm-nvim, wezterm-nvim, kitty-nvim, ghostty-nvim]
+          `$TERM_PROGRAM` and `$LC_TERMINAL` [possible values: auto, zed,
+          vscode, sublime, idea, terminal-nvim, iterm-nvim, wezterm-nvim,
+          kitty-nvim, ghostty-nvim]
       --print-keymap [<WHICH>]
           Print the keymap as a ready-to-paste `[keymap]` stanza and exit
           [possible values: effective, defaults]
@@ -3306,7 +3307,8 @@ and `→` are one column each. The `idea` flavour sends the line only, as its
 `--column` unit is not yet confirmed. The `-nvim` flavours send the line only
 too: nvim counts its columns in bytes.
 
-Bare `--print-editor-config` guesses a flavour from `$TERM_PROGRAM`. The known
+Bare `--print-editor-config` guesses a flavour from `$TERM_PROGRAM`, and from
+`LC_TERMINAL=iTerm2` for iTerm2 inside tmux. The known
 ones are `zed`, `vscode`, `sublime`, `idea`, `terminal-nvim`, `iterm-nvim`,
 `wezterm-nvim`, `kitty-nvim` and `ghostty-nvim`. It only ever **prints** — recon
 writes neither `config.toml` nor your shell rc.
