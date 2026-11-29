@@ -31,6 +31,15 @@ filters see.
   solved here. A probable solution is to take marks from the view cache of
   ADR 0007 when it has the view. A real solution can change how recon feels
   to use, so it needs its own design.
+
+  **Partly solved (2026-11-29).** The scan does not read a file that opens
+  in a command view, because its raw bytes cannot say "no" for the lines of
+  the view. The explorer marks such a file as not known (`Match::InView`),
+  and hide mode keeps it in the list. The file on screen gets its mark
+  from the lines of its view, so hide mode does not remove the file that
+  the user reads. Other command-view files have no mark until they open.
+  To scan through the view is still the full solution, and it still needs
+  its own design. `--emit files` still reads raw.
 - **Batch mode filters the view too (#651).** For the same rule, batch
   `--emit lines` filters the first view with lines in the cycle of the
   user's own `[[filetype]]` row. A file that no user row names reads raw,

@@ -185,6 +185,28 @@ impl Loading {
         })
     }
 
+    /// The view table and the steps, for a scan to tell which files open
+    /// in a command view.
+    pub(super) fn scan_views(&self) -> crate::scan::Views {
+        crate::scan::Views {
+            table: Arc::clone(&self.table),
+            steps: self.steps.clone(),
+        }
+    }
+
+    /// The steps, which a scan's answers depend on: a step to or from a
+    /// command view changes which files the scan can read.
+    pub(super) fn steps(&self) -> &Steps {
+        &self.steps
+    }
+
+    /// Whether the pane shows a file in a command view: lines that are not
+    /// the file's, which only the view can match (ADR 0006).
+    pub(super) fn shows_command(&self) -> bool {
+        self.shown
+            .is_some_and(|shown| self.table.command(shown.view).is_some())
+    }
+
     /// Whether the pane shows a file's own text in the raw view: the one
     /// view follow mode works in (#493).
     pub(super) fn shows_raw(&self) -> bool {
@@ -330,6 +352,7 @@ impl App<'_> {
             .and_then(|facts| facts.modified.zip(facts.size));
         self.sync_document(stamp);
         self.land(landing);
+        self.mark_from_view();
         self.rewatch();
         if let Some(shown) = done.shown
             && let Some(reason) = &contents.fallback

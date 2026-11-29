@@ -278,6 +278,90 @@ fn a_filter_on_a_command_view_matches_its_lines() {
     assert_eq!(included(&app), 1);
 }
 
+/// Two crash reports whose raw text never matches `^Thread`, and a view
+/// that cuts the first two characters, so the view's lines do: what a
+/// `diagdump` view does to a `.ips` file.
+fn crash_report_app(name: &str) -> App<'static> {
+    app_with_commands(
+        name,
+        &[
+            ("a.ips", b"x Thread 2 Crashed\n"),
+            ("b.ips", b"x Thread 2 Crashed\n"),
+        ],
+        vec![FileType::with_view_names("*.ips", &["dump", "raw"])],
+        commands(&[("dump", &["cut", "-c3-"], None)]),
+    )
+}
+
+/// The explorer's answer for `name`, which must be among the rows it
+/// lists: `None` while the answer is not known.
+fn listed_answer(app: &App, name: &str) -> Option<bool> {
+    app.explorer
+        .listed_files()
+        .into_iter()
+        .find(|file| file.path.ends_with(name))
+        .unwrap_or_else(|| panic!("{name} is not listed"))
+        .matched
+}
+
+/// The scan reads raw bytes, which are not the lines of a command view
+/// (ADR 0006). Hide mode must not take the file on screen off the list
+/// when its view matches, nor the other files of a command view, which
+/// the scan cannot answer for.
+#[test]
+fn hide_mode_keeps_files_whose_command_view_the_scan_cannot_read() {
+    let mut app = crash_report_app("views_command_hide");
+    let (scanner, tx) = record_scans(&mut app);
+    arrow_to(&mut app, "a.ips");
+    assert_eq!(view_lines(&app), ["Thread 2 Crashed"]);
+
+    app.add_filter("^Thread").expect("valid");
+    app.refresh_scan(false);
+
+    assert_eq!(
+        listed_answer(&app, "a.ips"),
+        Some(true),
+        "the file on screen is not marked from its view"
+    );
+    let requests = scanner.requests();
+    let asked: Vec<_> = requests
+        .last()
+        .expect("a scan")
+        .files
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_owned())
+        .collect();
+    assert_eq!(asked, ["b.ips"], "the file on screen was sent to the scan");
+    let (index, path) = app.explorer.files()[1].clone();
+    tx.send(scan::Scanned {
+        cache_id: app.scan_cache.id,
+        index,
+        stamp: scan::stamp(&path).ok(),
+        path,
+        progress: scan::Progress {
+            in_view: true,
+            eof: true,
+            ..scan::Progress::default()
+        },
+    })
+    .expect("send");
+    app.drain_scan_results();
+
+    app.toggle_hiding();
+
+    assert!(
+        app.view.filename().ends_with("a.ips"),
+        "the view left the file"
+    );
+    assert_eq!(view_lines(&app), ["Thread 2 Crashed"]);
+    assert_eq!(listed_answer(&app, "a.ips"), Some(true));
+    assert_eq!(
+        listed_answer(&app, "b.ips"),
+        None,
+        "hide mode took off a file the scan cannot read"
+    );
+}
+
 #[test]
 fn a_failed_command_shows_raw_and_says_why() {
     let mut app = app_with_commands(

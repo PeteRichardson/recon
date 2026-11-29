@@ -23,15 +23,24 @@ pub(super) struct ScanCache {
     pub(super) id: u64,
     key: Vec<String>,
     dir: std::path::PathBuf,
+    /// The view steps the records were read under: a step to or from a
+    /// command view changes which files the scan reads.
+    steps: Option<crate::views::cycle::Steps>,
     pub(super) records: std::collections::HashMap<std::path::PathBuf, scan::Record>,
 }
 
 impl ScanCache {
-    fn fresh(id: u64, key: Vec<String>, dir: std::path::PathBuf) -> Self {
+    fn fresh(
+        id: u64,
+        key: Vec<String>,
+        dir: std::path::PathBuf,
+        steps: crate::views::cycle::Steps,
+    ) -> Self {
         Self {
             id,
             key,
             dir,
+            steps: Some(steps),
             records: std::collections::HashMap::new(),
         }
     }
@@ -46,6 +55,7 @@ impl ScanCache {
 pub(super) struct ScanState {
     stamp: filter::ScanStamp,
     dir: std::path::PathBuf,
+    steps: crate::views::cycle::Steps,
 }
 
 impl App<'_> {
@@ -69,15 +79,17 @@ impl App<'_> {
         let unchanged = self
             .last_scan
             .as_ref()
-            .map(|last| (last.stamp, last.dir.as_path()))
-            == stamp.map(|stamp| (stamp, self.explorer.dir()));
+            .map(|last| (last.stamp, last.dir.as_path(), &last.steps))
+            == stamp.map(|stamp| (stamp, self.explorer.dir(), self.loading.steps()));
         if !force && unchanged {
             return;
         }
         let dir = self.explorer.dir().to_path_buf();
+        let steps = self.loading.steps().clone();
         self.last_scan = stamp.map(|stamp| ScanState {
             stamp,
             dir: dir.clone(),
+            steps: steps.clone(),
         });
 
         let Some(matcher) = self.filters.matcher() else {
@@ -91,9 +103,15 @@ impl App<'_> {
         };
 
         let key = self.filters.pattern_key();
-        if self.scan_cache.key != key || self.scan_cache.dir != dir {
-            self.scan_cache = ScanCache::fresh(self.scan_cache.id + 1, key, dir);
+        if self.scan_cache.key != key
+            || self.scan_cache.dir != dir
+            || self.scan_cache.steps.as_ref() != Some(&steps)
+        {
+            self.scan_cache = ScanCache::fresh(self.scan_cache.id + 1, key, dir, steps);
         }
+        // Before the walk, so the file on screen is answered from its view
+        // and not sent to the scan, which cannot read a command view.
+        self.record_from_view(&matcher);
 
         // No `stat` here (#156): a held record is trusted as it stands.
         // `poll_stamps` finds a file that changed, off this thread, and a
@@ -107,23 +125,24 @@ impl App<'_> {
                 .records
                 .get(&path)
                 .map(|record| self.answer_to_match(record, &matcher));
-            let matched = if let Some(matched @ (Match::Yes(_) | Match::No)) = answer {
-                matched
-            } else {
-                let (stamp, progress) = self
-                    .scan_cache
-                    .records
-                    .get(&path)
-                    .map(|record| (record.stamp, record.progress.clone()))
-                    .unwrap_or_default();
-                pending.push(scan::FileToScan {
-                    index,
-                    path,
-                    stamp,
-                    progress,
-                });
-                Match::Unknown
-            };
+            let matched =
+                if let Some(matched @ (Match::Yes(_) | Match::No | Match::InView)) = answer {
+                    matched
+                } else {
+                    let (stamp, progress) = self
+                        .scan_cache
+                        .records
+                        .get(&path)
+                        .map(|record| (record.stamp, record.progress.clone()))
+                        .unwrap_or_default();
+                    pending.push(scan::FileToScan {
+                        index,
+                        path,
+                        stamp,
+                        progress,
+                    });
+                    Match::Unknown
+                };
             self.explorer.set_answer(index, matched);
         }
 
@@ -142,6 +161,7 @@ impl App<'_> {
                 matcher,
                 files: pending,
                 dir: self.scan_cache.dir.clone(),
+                views: Some(self.loading.scan_views()),
             });
         }
         self.restyle_explorer();
@@ -351,9 +371,73 @@ impl App<'_> {
         self.apply_moved(moved)
     }
 
+    /// Mark the file on screen from the lines of its view, when it shows
+    /// in a command view: the scan cannot read those lines (ADR 0006), so
+    /// without this the explorer could not say the file matches, and hide
+    /// mode would take the file the user is reading off the list.
+    pub(super) fn mark_from_view(&mut self) {
+        let Some(matcher) = self.filters.matcher() else {
+            return;
+        };
+        if let Some((index, matched)) = self.record_from_view(&matcher)
+            && self.explorer.set_answer(index, matched)
+        {
+            self.restyle_explorer();
+        }
+    }
+
+    /// Put a record for the file on screen in the scan cache, read from
+    /// its command view's lines, and give its row and answer. `None` when
+    /// the pane shows no command view, the file is not listed under the
+    /// cache's directory, or the cache already has a complete record from
+    /// the view.
+    ///
+    /// The view's lines are all matched, with no early exit, so the record
+    /// is complete and a filter toggle answers it with no new pass. A
+    /// preview that is cut short is not complete: its record says so, and a
+    /// file with no match in the preview stays `InView` until the whole
+    /// view is read.
+    fn record_from_view(&mut self, matcher: &filter::Matcher) -> Option<(usize, Match)> {
+        if !self.loading.shows_command() {
+            return None;
+        }
+        let path = self.view.filename();
+        if path.parent() != Some(self.scan_cache.dir.as_path()) {
+            return None;
+        }
+        let (index, path) = self
+            .explorer
+            .files()
+            .into_iter()
+            .find(|(_, listed)| listed == path)?;
+        if self
+            .scan_cache
+            .records
+            .get(&path)
+            .is_some_and(|held| !held.progress.in_view && held.progress.eof)
+        {
+            return None;
+        }
+        let mut progress = scan::scan_all(self.document.lines().iter(), matcher);
+        progress.eof = !self.view.is_truncated();
+        let record = scan::Record {
+            stamp: scan::stamp(&path).ok(),
+            progress,
+        };
+        let matched = match self.answer_to_match(&record, matcher) {
+            Match::Unknown => Match::InView,
+            matched => matched,
+        };
+        self.scan_cache.records.insert(path, record);
+        Some((index, matched))
+    }
+
     /// A record's answer as the explorer's `Match`, with the owning filter's
     /// colour on a yes.
     fn answer_to_match(&self, record: &scan::Record, matcher: &filter::Matcher) -> Match {
+        if record.progress.in_view {
+            return Match::InView;
+        }
         match record.answer(matcher) {
             Some(true) => Match::Yes(self.match_style(record.owner(matcher))),
             Some(false) => Match::No,
