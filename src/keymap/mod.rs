@@ -10,6 +10,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::fmt::Write as _;
 
 pub(crate) mod check;
+pub(crate) mod label;
+
+use label::Label;
 pub mod config;
 
 /// A key as the table stores it: the code, and the two modifiers that carry
@@ -502,9 +505,9 @@ impl ActionId {
 
 /// The compiled-in bindings: scope, key label, action.
 ///
-/// The label grammar is `help::Binding`'s — `q`, `G`, `Ctrl-d`, `space`,
-/// `Shift-Tab`, `PageDown`, `Home`. `Binding::codes` parses it, and plan 2b
-/// lets a user write the same spellings in `config.toml`.
+/// The label grammar is `keymap::label`'s — `q`, `G`, `Ctrl-d`, `space`,
+/// `Shift-Tab`, `PageDown`, `Home`, `F5`. `Label::parse` reads it, and a user
+/// writes the same spellings in `config.toml`.
 pub(crate) const DEFAULT: &[(Scope, &str, ActionId)] = &[
     (Scope::Global, "q", ActionId::GlobalQuit),
     (Scope::Global, "Q", ActionId::GlobalQuitSilent),
@@ -789,17 +792,17 @@ pub(crate) const RESERVED: &[(&str, &str)] = &[];
 /// does, is one warning and not two.
 fn reserved_hits(
     reserved: &'static [(&'static str, &'static str)],
-    labels: &[String],
+    labels: &[Label],
 ) -> Vec<(&'static str, &'static str)> {
-    let bound: Vec<crate::help::Chord> = labels
+    let bound: Vec<label::Chord> = labels
         .iter()
-        .flat_map(|label| crate::help::chords_for_label(label))
+        .flat_map(|label| label.chords().iter().copied())
         .collect();
     reserved
         .iter()
         .copied()
         .filter(|(reserved, _)| {
-            crate::help::chords_for_label(reserved)
+            label::chords(reserved)
                 .iter()
                 .any(|key| bound.contains(key))
         })
@@ -816,23 +819,23 @@ fn reserved_hits(
 /// it is `modal`.
 fn read_line(
     name: &str,
-    labels: &[String],
+    texts: &[String],
     modal: bool,
     reserved: &mut Vec<String>,
-) -> Result<(), crate::config::ConfigError> {
+) -> Result<Vec<Label>, crate::config::ConfigError> {
     // Checked before the rebind rather than left to `resolve`: a
     // spelling nothing can parse would otherwise bind the action to
     // no key at all, silently, which is the state a typo produces.
-    if let Some(bad) = labels
+    let labels = texts
         .iter()
-        .find(|label| !crate::help::label_is_readable(label))
-    {
-        return Err(crate::config::ConfigError::BadKeyLabel {
-            action: name.to_string(),
-            label: bad.clone(),
-            path: None,
-        });
-    }
+        .map(|text| {
+            Label::parse(text).ok_or_else(|| crate::config::ConfigError::BadKeyLabel {
+                action: name.to_string(),
+                label: text.clone(),
+                path: None,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     // `reserved_hits` above is what keeps this to one warning per
     // reserved key rather than one per scope. Collected rather than
     // logged here: `Keymap::new` cannot read a `Config`, so it cannot
@@ -845,7 +848,7 @@ fn read_line(
     // The reserved key that was found, not the label the line was
     // written with: a range names many keys and only one of them is
     // reserved, so `'*-/'` has to be reported as `-`.
-    for (key, claim) in reserved_hits(RESERVED, labels)
+    for (key, claim) in reserved_hits(RESERVED, &labels)
         .into_iter()
         .filter(|_| !modal)
     {
@@ -854,7 +857,7 @@ fn read_line(
              a later release will want it back, but recon binds it anyway"
         ));
     }
-    Ok(())
+    Ok(labels)
 }
 
 pub(crate) fn action_named(name: &str) -> Option<ActionId> {
@@ -913,11 +916,11 @@ fn known_action_names() -> Vec<String> {
 /// crate boundary, not operated on there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keymap {
-    entries: Vec<(Scope, String, ActionId)>,
+    entries: Vec<(Scope, Label, ActionId)>,
     /// The keys `[keymap]` lines give user aliases (#559), as `(alias
     /// name, labels)`. Only in the global scope, so not in `entries`: a key
     /// there names an `ActionId`, and an alias is not one.
-    aliases: Vec<(String, Vec<String>)>,
+    aliases: Vec<(String, Vec<Label>)>,
 }
 
 /// `DEFAULT`, and nothing else: what recon binds when the file says nothing.
@@ -926,7 +929,10 @@ impl Default for Keymap {
         Self {
             entries: DEFAULT
                 .iter()
-                .map(|(scope, label, action)| (*scope, (*label).to_string(), *action))
+                .map(|(scope, label, action)| {
+                    let label = Label::parse(label).expect("every DEFAULT label is readable");
+                    (*scope, label, *action)
+                })
                 .collect(),
             aliases: Vec::new(),
         }
@@ -976,11 +982,10 @@ impl Keymap {
             let modal = DEFAULT
                 .iter()
                 .any(|(scope, _, bound)| *bound == action && *scope == Scope::FilterEditor);
-            if let Err(err) = read_line(name, labels, modal, &mut reserved) {
-                errors.push(err);
-                continue;
+            match read_line(name, labels, modal, &mut reserved) {
+                Ok(labels) => keymap.rebind(action, &labels),
+                Err(err) => errors.push(err),
             }
-            keymap.rebind(action, labels);
         }
         (keymap, reserved, errors)
     }
@@ -998,11 +1003,10 @@ impl Keymap {
         let mut reserved = Vec::new();
         let mut errors = Vec::new();
         for (name, labels) in lines {
-            if let Err(err) = read_line(name, labels, false, &mut reserved) {
-                errors.push(err);
-                continue;
+            match read_line(name, labels, false, &mut reserved) {
+                Ok(labels) => self.aliases.push((name.clone(), labels)),
+                Err(err) => errors.push(err),
             }
-            self.aliases.push((name.clone(), labels.clone()));
         }
         (reserved, errors)
     }
@@ -1032,7 +1036,7 @@ impl Keymap {
     ///
     /// Every `ActionId` holds at least one `DEFAULT` row, so there is always
     /// a position to replace.
-    fn rebind(&mut self, action: ActionId, labels: &[String]) {
+    fn rebind(&mut self, action: ActionId, labels: &[Label]) {
         let mut replaced: Vec<Scope> = Vec::new();
         let mut entries = Vec::with_capacity(self.entries.len());
         for (scope, label, entry_action) in self.entries.drain(..) {
@@ -1063,16 +1067,16 @@ impl Keymap {
     /// digits toggling filters, so that row is re-spelled as the keys it keeps
     /// rather than dropped whole. A row naming one key — every other row — is
     /// dropped exactly as it was before, since the keys it keeps are none.
-    pub(crate) fn evict(&mut self, rows: &[(Scope, String, ActionId)]) {
+    pub(crate) fn evict(&mut self, rows: &[(Scope, label::Chord, ActionId)]) {
         let mut entries = Vec::with_capacity(self.entries.len());
         for (scope, label, action) in self.entries.drain(..) {
-            let lost: Vec<crate::help::Chord> = rows
+            let lost: Vec<label::Chord> = rows
                 .iter()
                 .filter(|(row_scope, _, row_action)| *row_scope == scope && *row_action == action)
-                .flat_map(|(_, key, _)| crate::help::chords_for_label(key))
+                .map(|(_, key, _)| *key)
                 .collect();
-            let held = crate::help::chords_for_label(&label);
-            let kept: Vec<crate::help::Chord> = held
+            let held = label.chords();
+            let kept: Vec<label::Chord> = held
                 .iter()
                 .copied()
                 .filter(|chord| !lost.contains(chord))
@@ -1083,7 +1087,10 @@ impl Keymap {
                 // keeps the spelling the table or the user gave it.
                 entries.push((scope, label, action));
             } else {
-                entries.extend(kept.into_iter().map(|chord| (scope, chord.label(), action)));
+                entries.extend(
+                    kept.into_iter()
+                        .map(|chord| (scope, Label::of(chord), action)),
+                );
             }
         }
         self.entries = entries;
@@ -1094,9 +1101,7 @@ impl Keymap {
     pub(crate) fn resolve(&self, scope: Scope, key: Key) -> Option<ActionId> {
         self.entries
             .iter()
-            .find(|(entry_scope, label, _)| {
-                *entry_scope == scope && crate::help::label_matches(label, key)
-            })
+            .find(|(entry_scope, label, _)| *entry_scope == scope && label.matches(key))
             .map(|(_, _, action)| *action)
     }
 
@@ -1105,18 +1110,17 @@ impl Keymap {
     pub(crate) fn alias_for(&self, key: Key) -> Option<&str> {
         self.aliases
             .iter()
-            .find(|(_, labels)| {
-                labels
-                    .iter()
-                    .any(|label| crate::help::label_matches(label, key))
-            })
+            .find(|(_, labels)| labels.iter().any(|label| label.matches(key)))
             .map(|(name, _)| name.as_str())
     }
 
     /// Each alias that has a key (#559), by name, with its keys in the order
     /// its line gives them.
-    pub(crate) fn alias_keys(&self) -> &[(String, Vec<String>)] {
-        &self.aliases
+    pub(crate) fn alias_keys(&self) -> Vec<(&str, Vec<&str>)> {
+        self.aliases
+            .iter()
+            .map(|(name, labels)| (name.as_str(), labels.iter().map(Label::text).collect()))
+            .collect()
     }
 
     /// The key label bound to `action`, or `None` when nothing is.
@@ -1139,7 +1143,7 @@ impl Keymap {
         self.entries
             .iter()
             .find(|(_, _, a)| *a == action)
-            .map(|(_, label, _)| label.as_str())
+            .map(|(_, label, _)| label.text())
     }
 
     /// The keys that reach `actions` one after the other, joined by a space:
@@ -1168,8 +1172,8 @@ impl Keymap {
     pub(crate) fn labels_for(&self, action: ActionId) -> Vec<&str> {
         let mut labels: Vec<&str> = Vec::new();
         for (_, label, entry_action) in &self.entries {
-            if *entry_action == action && !labels.contains(&label.as_str()) {
-                labels.push(label);
+            if *entry_action == action && !labels.contains(&label.text()) {
+                labels.push(label.text());
             }
         }
         labels
@@ -1294,7 +1298,6 @@ pub fn print_keymap(keymap: &Keymap, defaults: &Keymap) -> String {
         out.push_str("\n# Your aliases from [aliases], in the global scope.\n");
     }
     for (name, labels) in aliases {
-        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         let _ = writeln!(out, "{} = {}", toml_string(name), toml_keys(&labels));
     }
     out
@@ -1333,9 +1336,9 @@ pub fn key_rows(keymap: &Keymap, defaults: &Keymap, all: bool) -> Vec<KeyRow> {
             });
         }
     }
-    rows.extend(keymap.alias_keys().iter().map(|(name, keys)| KeyRow {
-        name: name.clone(),
-        keys: keys.clone(),
+    rows.extend(keymap.alias_keys().into_iter().map(|(name, keys)| KeyRow {
+        name: name.to_string(),
+        keys: keys.into_iter().map(str::to_string).collect(),
         yours: true,
         lost: Vec::new(),
     }));
@@ -1392,7 +1395,7 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
         if *entry_action != action {
             continue;
         }
-        for key in crate::help::chords_for_label(label) {
+        for &key in label.chords() {
             if reaches(keymap, *scope, action, key) {
                 continue;
             }
@@ -1408,9 +1411,7 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
                 .entries
                 .iter()
                 .find(|(entry_scope, entry, a)| {
-                    scopes.contains(entry_scope)
-                        && *a != action
-                        && crate::help::chords_for_label(entry).contains(&key)
+                    scopes.contains(entry_scope) && *a != action && entry.chords().contains(&key)
                 })
                 .map(|(_, _, thief)| thief.name())
                 // A user alias's key (#559) is in the global scope, over
@@ -1420,9 +1421,7 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
                         .aliases
                         .iter()
                         .find(|(_, labels)| {
-                            labels
-                                .iter()
-                                .any(|label| crate::help::chords_for_label(label).contains(&key))
+                            labels.iter().any(|label| label.chords().contains(&key))
                         })
                         .map(|(alias, _)| alias.as_str())
                 });
@@ -1441,14 +1440,12 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
 }
 
 /// Whether `action` still answers `key` in `scope`.
-fn reaches(keymap: &Keymap, scope: Scope, action: ActionId, key: crate::help::Chord) -> bool {
+fn reaches(keymap: &Keymap, scope: Scope, action: ActionId, key: label::Chord) -> bool {
     keymap
         .entries
         .iter()
         .any(|(entry_scope, label, entry_action)| {
-            *entry_scope == scope
-                && *entry_action == action
-                && crate::help::chords_for_label(label).contains(&key)
+            *entry_scope == scope && *entry_action == action && label.chords().contains(&key)
         })
 }
 
@@ -2050,6 +2047,9 @@ mod tests {
             ("global.editor.project", &["5"][..]),
             // A global line shadowing the same key in three panes at once.
             ("global.quit", &["j"][..]),
+            // Two function keys, which are two keys and print as written
+            // (#251).
+            ("global.reload", &["F5", "Ctrl-F12"][..]),
         ] {
             let (mut keymap, _) = Keymap::new(&overlay(action, keys)).expect("valid");
             let written = vec![action_named(action).expect("a real action")];
@@ -2100,6 +2100,45 @@ mod tests {
             keymap.resolve(Scope::Global, plain_q),
             None,
             "rebinding an action must take its default key away, or q would do two things"
+        );
+    }
+
+    /// A function key is one key, not every function key (#251): `F5`
+    /// reloads, and `F6` is still free.
+    #[test]
+    fn a_function_key_line_binds_that_function_key_alone() {
+        let (keymap, _) = Keymap::new(&overlay("global.reload", &["F5"])).expect("valid");
+        let f = |n| normalise(KeyEvent::new(KeyCode::F(n), KeyModifiers::empty()));
+
+        assert_eq!(
+            keymap.resolve(Scope::Global, f(5)),
+            Some(ActionId::GlobalReload)
+        );
+        assert_eq!(keymap.resolve(Scope::Global, f(6)), None, "F6 is not F5");
+        assert_eq!(keymap.resolve(Scope::Global, f(12)), None, "F12 is not F5");
+    }
+
+    /// A range that ends on a control character names a key no terminal
+    /// sends as a character, so the line is refused by name (#262). A
+    /// non-ASCII range is printable and stays valid.
+    #[test]
+    fn a_range_ending_on_a_control_character_is_refused() {
+        for range in ["\t-z", "\u{1}-a", "a-\u{7f}"] {
+            assert!(
+                matches!(
+                    Keymap::new(&overlay("global.reload", &[range])),
+                    Err(crate::config::ConfigError::BadKeyLabel { ref label, .. }) if label == range
+                ),
+                "{range:?} must be refused as a bad key label"
+            );
+        }
+
+        let (keymap, _) = Keymap::new(&overlay("global.reload", &["à-ÿ"])).expect("valid");
+        let e_grave = normalise(KeyEvent::new(KeyCode::Char('è'), KeyModifiers::empty()));
+        assert_eq!(
+            keymap.resolve(Scope::Global, e_grave),
+            Some(ActionId::GlobalReload),
+            "a non-ASCII printable range is still a range"
         );
     }
 
@@ -2227,6 +2266,14 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
+    /// Each spelling read as a label, as `read_line` reads a line.
+    fn parsed(texts: &[impl AsRef<str>]) -> Vec<Label> {
+        texts
+            .iter()
+            .map(|text| Label::parse(text.as_ref()).expect("readable"))
+            .collect()
+    }
+
     /// One warning per key, not per scope: a check that fired once per
     /// scope would pass a one-scope action such as `global.quit`.
     /// `hit.next` is the real two-scope action (Ruling 12: a `DEFAULT` row
@@ -2244,9 +2291,9 @@ mod tests {
 
         // The same slice `Keymap::new` would read for this config line —
         // one list, regardless of `hit.next` holding two `DEFAULT` scopes.
-        let labels = &overlay.bindings["hit.next"];
+        let labels = parsed(&overlay.bindings["hit.next"]);
         assert_eq!(
-            reserved_hits(TEST_RESERVED, labels),
+            reserved_hits(TEST_RESERVED, &labels),
             vec![(";", "a later feature")],
             "hit.next holds two scopes, but one config line must warn once"
         );
@@ -2264,13 +2311,13 @@ mod tests {
     fn a_range_covering_a_reserved_key_warns_about_that_key() {
         // '5' through '<' covers ';'.
         assert_eq!(
-            reserved_hits(TEST_RESERVED, &["5-<".to_string()]),
+            reserved_hits(TEST_RESERVED, &parsed(&["5-<"])),
             vec![(";", "a later feature")],
             "a range covering ';' binds it, so it must be reported as ';'"
         );
         // And a line reaching one reserved key two ways is still one warning.
         assert_eq!(
-            reserved_hits(TEST_RESERVED, &[";".to_string(), "5-<".to_string()]),
+            reserved_hits(TEST_RESERVED, &parsed(&[";", "5-<"])),
             vec![(";", "a later feature")]
         );
     }
@@ -2282,7 +2329,7 @@ mod tests {
     fn a_range_covering_no_reserved_key_stays_silent() {
         for range in ["0-9", "a-f", "A-Z"] {
             assert!(
-                reserved_hits(TEST_RESERVED, &[range.to_string()]).is_empty(),
+                reserved_hits(TEST_RESERVED, &parsed(&[range])).is_empty(),
                 "{range} covers no reserved key"
             );
         }
@@ -2313,7 +2360,7 @@ mod tests {
                     !keymap
                         .entries
                         .iter()
-                        .any(|(s, l, _)| s == &scope && l.as_str() == *label),
+                        .any(|(s, l, _)| s == &scope && l.text() == *label),
                     "{label} is reserved and must bind nothing"
                 );
             }
@@ -2325,41 +2372,20 @@ mod tests {
     /// about `DEFAULT`, so it is pinned here rather than trusted.
     ///
     /// By concrete key, not by label text, since `check` groups by key: two
-    /// labels that expand onto one key — a `0-9` beside a `5`, an `F5` beside
-    /// an `F6` — are a duplicate that a comparison of strings cannot see, and
+    /// labels that expand onto one key — a `0-9` beside a `5` — are a
+    /// duplicate that a comparison of strings cannot see, and
     /// would reach `check` as a contest between two defaults.
     #[test]
     fn the_defaults_hold_no_duplicate_key() {
-        let mut seen: Vec<(Scope, crate::help::Chord)> = Vec::new();
+        let mut seen: Vec<(Scope, label::Chord)> = Vec::new();
         for (scope, label, _) in DEFAULT {
-            for chord in crate::help::chords_for_label(label) {
+            for chord in label::chords(label) {
                 assert!(
                     !seen.contains(&(*scope, chord)),
                     "{} is bound two times in {scope:?}",
                     chord.label()
                 );
                 seen.push((*scope, chord));
-            }
-        }
-    }
-
-    /// Every key `DEFAULT` binds renders back to a label naming that same key.
-    ///
-    /// `check` hands `Keymap::evict` a concrete key spelled by `Chord::label`,
-    /// and `evict` reads it back with `chords_for_label`. The one key with no
-    /// spelling is a function key, because every `Fn` label names it; this is
-    /// what keeps an eviction from ever carrying one, since the row that loses
-    /// a key is always a row the config file did not write and so always one
-    /// of these.
-    #[test]
-    fn every_default_key_renders_back_to_a_label() {
-        for (scope, label, _) in DEFAULT {
-            for chord in crate::help::chords_for_label(label) {
-                assert_eq!(
-                    crate::help::chords_for_label(&chord.label()),
-                    vec![chord],
-                    "{scope:?} {label:?} names a key that no label reads back"
-                );
             }
         }
     }
@@ -2534,14 +2560,14 @@ mod tests {
         // By concrete key, for the reason `the_defaults_hold_no_duplicate_key`
         // gives: the global `0-9` shadows a pane's `5` while sharing no
         // character with the label that spells it.
-        let global: Vec<crate::help::Chord> = DEFAULT
+        let global: Vec<label::Chord> = DEFAULT
             .iter()
             .filter(|(scope, _, _)| *scope == Scope::Global)
-            .flat_map(|(_, label, _)| crate::help::chords_for_label(label))
+            .flat_map(|(_, label, _)| label::chords(label))
             .collect();
         for (scope, label, _) in DEFAULT {
             if matches!(scope, Scope::Explorer | Scope::View | Scope::Filters) {
-                for chord in crate::help::chords_for_label(label) {
+                for chord in label::chords(label) {
                     assert!(
                         !global.contains(&chord),
                         "{} is bound both globally and in {scope:?}",

@@ -169,7 +169,7 @@ pub(crate) fn key(key: crate::keymap::Key, action: Option<crate::keymap::ActionI
     }
     log::trace!(
         "key {}: {}",
-        crate::help::pressed_label(key),
+        crate::keymap::label::pressed_label(key),
         action.map_or("no action", crate::keymap::ActionId::name)
     );
 }

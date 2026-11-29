@@ -17,8 +17,8 @@
 
 use std::fmt;
 
+use super::label::Chord;
 use super::{ActionId, Keymap, Scope};
-use crate::help::Chord;
 
 /// What claims a key: an action, or a user alias (#559).
 ///
@@ -283,14 +283,11 @@ impl fmt::Display for Problem {
 /// matching row and `Keymap::rebind` leaves every action at its original
 /// position.
 ///
-/// Its `String` is one concrete key, rendered by `Chord::label`, which
-/// `Keymap::evict` reads back through `help::chords_for_label` — so a row
-/// holding a range loses only the key it lost, not the whole range. The one
-/// chord `Chord::label` cannot render back is a function key, and no eviction
-/// can carry one: the loser of an eviction is always an action the file did
-/// not write, so its rows are `DEFAULT`'s own, and
-/// `every_default_key_renders_back_to_a_label` pins that every one of those
-/// can be read back.
+/// Each row names one concrete key as a `Chord`, so a row holding a range
+/// loses only the key it lost, not the whole range, and `Keymap::evict`
+/// re-spells the keys it keeps with `Chord::label`.
+/// `a_chord_renders_to_a_label_no_other_chord_shares` pins that every
+/// rendered label reads back as its chord, function keys included (#251).
 ///
 /// The three fields are **private**, which constrains the rest of the crate:
 /// the fields are read through accessors, and a `Report` cannot be built by
@@ -319,7 +316,7 @@ impl fmt::Display for Problem {
 pub(crate) struct Report {
     errors: Vec<Problem>,
     warnings: Vec<Problem>,
-    evict: Vec<(Scope, String, ActionId)>,
+    evict: Vec<(Scope, Chord, ActionId)>,
 }
 
 impl Report {
@@ -334,7 +331,7 @@ impl Report {
     }
 
     /// The rows `Keymap::evict` has to remove for a written line to win.
-    pub(crate) fn evict(&self) -> &[(Scope, String, ActionId)] {
+    pub(crate) fn evict(&self) -> &[(Scope, Chord, ActionId)] {
         &self.evict
     }
 
@@ -346,11 +343,11 @@ impl Report {
     /// with no warning takes a key in silence; a warning with no eviction
     /// reports a loss that never happened, and `fill_scopes` would then find
     /// no scope to name it in.
-    fn displace(&mut self, scope: Scope, key: String, winner: Claimant, loser: ActionId) {
-        self.evict.push((scope, key.clone(), loser));
+    fn displace(&mut self, scope: Scope, key: Chord, winner: Claimant, loser: ActionId) {
+        self.evict.push((scope, key, loser));
         self.warnings.push(Problem::Displaced {
             taken_in: vec![scope],
-            key,
+            key: key.label(),
             winner,
             loser,
             // Both filled once every eviction is known.
@@ -374,7 +371,7 @@ struct Claim {
 /// of two or more is a contest, and every rule in this module is about one.
 ///
 /// **By key, not by label text.** `resolve` answers a keypress through
-/// `help::label_matches`, which expands a label before comparing, so `5` and
+/// `Label::matches`, which compares a key with every chord a label names, so `5` and
 /// `0-9` are two spellings that the same keypress reaches. Grouping by the
 /// label string could not see that, and the contest it missed is exactly the
 /// one this module exists to report: a written `'explorer.up' = '5'` that the
@@ -398,7 +395,7 @@ fn claims(built: &Keymap) -> Vec<Claim> {
             .map(|label| (Scope::Global, label, Claimant::Alias(name.clone())))
     });
     for (scope, label, claimant) in actions.chain(aliases) {
-        for key in crate::help::chords_for_label(label) {
+        for &key in label.chords() {
             match groups
                 .iter_mut()
                 .find(|claim| claim.scope == scope && claim.key == key)
@@ -463,7 +460,7 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
             for claimant in claim.actions.iter().filter(|a| *a != winner) {
                 // Never an alias: every alias claim is written.
                 if let Claimant::Action(loser) = claimant {
-                    report.displace(claim.scope, claim.key.label(), winner.clone(), *loser);
+                    report.displace(claim.scope, claim.key, winner.clone(), *loser);
                 }
             }
         }
@@ -513,7 +510,7 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
         } else if global.is_written(written) {
             // The user wrote the global line and got what they asked for.
             // The pane default is what it cost.
-            report.displace(claim.scope, claim.key.label(), global.clone(), pane);
+            report.displace(claim.scope, claim.key, global.clone(), pane);
         }
         // Neither written: two defaults crossing, which `DEFAULT` does not do
         // and `no_default_key_is_in_both_global_and_a_pane` pins.
@@ -598,7 +595,9 @@ fn fill_scopes(report: &mut Report) {
         let (lost_key, lost_by) = (key.clone(), *loser);
         let lost: Vec<Scope> = evicted
             .iter()
-            .filter(|(_, evicted_key, action)| *evicted_key == lost_key && *action == lost_by)
+            .filter(|(_, evicted_key, action)| {
+                evicted_key.label() == lost_key && *action == lost_by
+            })
             .map(|(scope, _, _)| *scope)
             .collect();
         // `Report::displace` pushes the eviction and the warning together, so
@@ -652,16 +651,12 @@ fn widen_evictions(built: &Keymap, report: &mut Report) {
     // Over a snapshot: a row added here is the widened one, in another scope
     // of the same action for the same key, so one pass reaches every scope.
     for (scope, key, action) in report.evict.clone() {
-        let lost = crate::help::chords_for_label(&key);
         for (entry_scope, label, entry_action) in &built.entries {
             if *entry_action != action || *entry_scope == scope {
                 continue;
             }
-            if crate::help::chords_for_label(label)
-                .iter()
-                .any(|chord| lost.contains(chord))
-            {
-                let row = (*entry_scope, key.clone(), action);
+            if label.chords().contains(&key) {
+                let row = (*entry_scope, key, action);
                 if !report.evict.contains(&row) {
                     report.evict.push(row);
                 }
@@ -776,6 +771,35 @@ mod tests {
         );
     }
 
+    /// Two function keys are two keys (#251), and a contest on one names it
+    /// by its number, not as "any function key" (#257).
+    #[test]
+    fn a_contest_on_a_function_key_names_that_key() {
+        assert_eq!(
+            report(&[("global.quit", &["F5"]), ("global.reload", &["F6"])]),
+            Report::default(),
+            "F5 and F6 are two keys, so nothing is contested"
+        );
+
+        let report = report(&[("global.quit", &["F5"]), ("global.reload", &["F5"])]);
+        assert_eq!(
+            report.errors,
+            vec![Problem::Ambiguous {
+                scope: Scope::Global,
+                key: "F5".to_string(),
+                actions: vec![
+                    Claimant::Action(ActionId::GlobalQuit),
+                    Claimant::Action(ActionId::GlobalReload)
+                ],
+            }],
+        );
+        assert!(
+            report.errors[0].to_string().contains("'F5'"),
+            "the message must name F5: {}",
+            report.errors[0]
+        );
+    }
+
     #[test]
     fn a_written_line_takes_a_key_from_another_actions_default() {
         // 'o' is global.handoff's only default key. global.quit asks for it,
@@ -796,7 +820,7 @@ mod tests {
             "global.handoff has only 'o', so it is left with no key at all"
         );
         assert_eq!(
-            report.evict,
+            evicted(&report),
             vec![(Scope::Global, "o".to_string(), ActionId::GlobalHandOff)],
             "the default's row must go, or the written line does not win"
         );
@@ -966,10 +990,10 @@ mod tests {
         );
     }
 
-    /// `help::label_matches` tests the two modifiers separately from the
+    /// `Chord::matches` tests the two modifiers separately from the
     /// expansion, so `Ctrl-q` and `q` are two keys that share a character and
     /// contest nothing. An expansion-based identity would lose that, because
-    /// `keys_for_label` strips the prefix before expanding — which is why
+    /// `label::codes` strips the prefix before expanding — which is why
     /// `Chord` carries the flags alongside the key.
     #[test]
     fn a_modified_key_does_not_contest_with_the_plain_one() {
@@ -1007,7 +1031,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            report.evict,
+            evicted(&report),
             vec![(
                 Scope::Global,
                 "5".to_string(),
@@ -1371,36 +1395,41 @@ mod tests {
         );
     }
 
+    /// The rows a report evicts, each key spelled as a label, so a test can
+    /// compare them with what a user would write.
+    fn evicted(report: &Report) -> Vec<(Scope, String, ActionId)> {
+        report
+            .evict
+            .iter()
+            .map(|(scope, key, action)| (*scope, key.label(), *action))
+            .collect()
+    }
+
     /// No two distinct chords render the same label.
     ///
     /// This is what makes `fill_scopes` safe to merge warnings on the label
     /// string rather than on the chord itself: two chords sharing a label would
     /// fuse two warnings about genuinely different keys.
     ///
-    /// The property holds by an argument that lives in `help.rs` and is easy to
+    /// The property holds by an argument that lives in `keymap/label.rs` and is easy to
     /// lose, which is why it is pinned here, beside the code that relies on it.
     ///
     /// Three collisions exist inside `Chord::label`. One is closed by a
     /// carve-out, not by luck: `Char(' ')` renders `"space"` whatever its
     /// prefix, and a prefixed label would reach that arm two ways — `Ctrl- -!`
     /// through the range arm, and `Ctrl- ` through the single character arm.
-    /// `keys_for_label` refuses `Char(' ')` to any prefixed label, and the
+    /// `label::chords` refuses `Char(' ')` to any prefixed label, and the
     /// corpus below carries those two labels so the carve-out stays pinned.
     ///
     /// The other two are unconstructible: `Ctrl-space` is unreadable,
     /// because `"space"` is matched as a whole word before any prefix is
     /// stripped; and a chord with both modifiers cannot be built, because
-    /// `chords_for_label` reads both flags with `starts_with` and no string
-    /// starts with `Ctrl-` and `Alt-` at once.
+    /// `label::split_prefix` reads at most one prefix.
     ///
-    /// **Injectivity, not a round trip.** A round trip is too strong and would
-    /// fail: `'F5'` is a readable label whose chord renders `"any function
-    /// key"`, which reads back as nothing.
-    /// `every_default_key_renders_back_to_a_label` passes only because no
-    /// `DEFAULT` label is a function key, so it does not generalise to the
-    /// labels a user writes. Every function key collapsing to one chord is
-    /// `named_matches`'s doing and predates this branch; it costs no
-    /// injectivity, because the three F-chords still render apart.
+    /// Each chord also reads back as itself, so a label rendered for a
+    /// message or for `Keymap::evict` names the key it was rendered from. That
+    /// includes function keys: each one keeps its number and renders as
+    /// `F5`, not as "any function key" (#251, #257).
     #[test]
     fn a_chord_renders_to_a_label_no_other_chord_shares() {
         // The whole built-in table, plus every other shape the grammar reads.
@@ -1431,7 +1460,7 @@ mod tests {
             "5-<",
             // The bare range that must keep its space. The two prefixed
             // spellings that would break injectivity are not here:
-            // `keys_for_label` refuses them outright, so they expand to no
+            // `label::chords` refuses them outright, so they expand to no
             // chords at all and this loop would never compare them. They are
             // in the `unreadable` list below, which is the assertion that
             // bites if either ever parses again.
@@ -1442,7 +1471,7 @@ mod tests {
 
         let mut chords: Vec<Chord> = labels
             .iter()
-            .flat_map(|label| crate::help::chords_for_label(label))
+            .flat_map(|label| super::super::label::chords(label))
             .collect();
         chords.sort_unstable();
         chords.dedup();
@@ -1462,6 +1491,11 @@ mod tests {
                     .find(|(taken, _)| *taken == label)
                     .map(|(_, other)| *other),
             );
+            assert_eq!(
+                super::super::label::chords(&label),
+                vec![*chord],
+                "{label:?} does not read back as the chord it was rendered from"
+            );
             seen.push((label, *chord));
         }
 
@@ -1480,7 +1514,7 @@ mod tests {
             "Ctrl- ",
         ] {
             assert!(
-                crate::help::chords_for_label(unreadable).is_empty(),
+                super::super::label::chords(unreadable).is_empty(),
                 "{unreadable} must stay unreadable"
             );
         }
