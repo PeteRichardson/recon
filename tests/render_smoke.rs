@@ -16,11 +16,11 @@ const AREA: Rect = Rect {
 /// size themselves to their contents, so the split cannot be assumed.
 fn divider_column(buf: &Buffer) -> u16 {
     (0..AREA.width)
-        // Plain *or* thick: the focused pane draws a heavy border, so the
-        // explorer's own corner is `┓` whenever it has focus. Matching only
+        // Plain *or* focused: the focused pane draws its own frame, so the
+        // explorer's own corner is U+1CD98 (an octant) whenever it has focus. Matching only
         // the plain glyph found the *file view's* corner instead and put the
         // divider at the far edge of the screen.
-        .find(|&x| matches!(buf[(x, 0)].symbol(), "┐" | "┓"))
+        .find(|&x| matches!(buf[(x, 0)].symbol(), "┐" | "\u{1CD98}"))
         .expect("no explorer pane border in the rendered frame")
         + 1
 }
@@ -51,11 +51,13 @@ fn view_text(app: &mut App) -> String {
     view_pane(app)
         .lines()
         .map(|line| {
-            line.trim_matches(|c| "┌┐└┘│─┏┓┗┛┃━".contains(c))
-                .trim_end()
-                .chars()
-                .take(COMPARABLE)
-                .collect::<String>()
+            line.trim_matches(|c| {
+                "┌┐└┘│─▌▐\u{1CD4A}\u{1CD98}\u{1CDC0}\u{1CDD5}\u{1FB82}\u{2582}".contains(c)
+            })
+            .trim_end()
+            .chars()
+            .take(COMPARABLE)
+            .collect::<String>()
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -221,7 +223,7 @@ fn highlighted_name(app: &mut App) -> String {
     (0..divider)
         .map(|x| buf[(x, y)].symbol())
         .collect::<String>()
-        .trim_matches(|c| c == '\u{2502}' || c == '\u{2503}' || c == ' ')
+        .trim_matches(|c| c == '\u{2502}' || c == '\u{258C}' || c == '\u{2590}' || c == ' ')
         .trim_end_matches('/')
         .to_string()
 }
@@ -384,7 +386,7 @@ fn explorer_pane_snaps_to_its_contents() {
     let longest = explorer_pane_rows(&buf)
         .iter()
         .filter_map(|row| {
-            row.split(['│', '┌', '┐', '┃', '┏', '┓'])
+            row.split(['│', '┌', '┐', '▌', '▐', '\u{1CD4A}', '\u{1CD98}'])
                 .nth(1)
                 .map(str::trim)
                 .map(str::len)

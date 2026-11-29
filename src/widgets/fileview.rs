@@ -2692,7 +2692,7 @@ mod tests {
         let mut buf = Buffer::empty(area);
         view.render(area, &mut buf);
         let row: String = (1..width - 1).map(|x| buf[(x, 0)].symbol()).collect();
-        let border = ['─', '━'];
+        let border = ['─', '\u{1FB82}'];
         let left = row.split(border).next().unwrap_or_default().to_string();
         let right = if row.ends_with(border) || !row.contains(border) {
             String::new()
