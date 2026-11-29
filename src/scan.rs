@@ -32,17 +32,26 @@ use std::time::{Instant, SystemTime};
 /// offset at a line boundary, which is what lets a later scan resume rather
 /// than restart. `eof` says whether `seen` is complete — or an error ended
 /// the read; either way nothing more can be read.
+///
+/// `in_view` says that the file opens in a command view, so the scan did
+/// not read it: the filters run on the lines of the view (ADR 0006), and
+/// the raw bytes cannot say which of those lines match. `seen` is then
+/// empty and the answer is never known from the scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub seen: Vec<crate::filter::Bits>,
     pub scanned_to: u64,
     pub eof: bool,
+    pub in_view: bool,
 }
 
 impl Progress {
     /// As [`Record::answer`], which is this under the stamp it was read at.
     #[must_use]
     pub fn answer(&self, m: &Matcher) -> Option<bool> {
+        if self.in_view {
+            return None;
+        }
         if m.marks(&self.seen) {
             return Some(true);
         }
@@ -146,6 +155,27 @@ pub struct Request {
     pub files: Vec<FileToScan>,
     /// The directory the files are listed in, for the log (#491).
     pub dir: PathBuf,
+    /// Which view each file opens in. A file that opens in a command view
+    /// is not read: its answer is `in_view`. `None` reads every file.
+    pub views: Option<Views>,
+}
+
+/// The view table and the cycle steps, as the file view has them when a
+/// scan starts: what says which files open in a command view.
+#[derive(Debug, Clone)]
+pub struct Views {
+    pub(crate) table: Arc<crate::views::cycle::Table>,
+    pub(crate) steps: crate::views::cycle::Steps,
+}
+
+impl Views {
+    /// Whether `path` opens in a command view, whose lines are not the
+    /// file's. Reads the file's head only when a row asks for it.
+    pub(crate) fn opens_in_command(&self, path: &Path) -> bool {
+        let row = self.table.row_for(path, || crate::views::read::head(path));
+        let view = self.steps.view(&self.table, row, path);
+        self.table.command(view).is_some()
+    }
 }
 
 /// One file's result. `index` is the explorer row the request named; the
@@ -260,6 +290,7 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
         matcher,
         files,
         dir,
+        views,
     } = request;
     let started = Instant::now();
     let total = files.len();
@@ -291,15 +322,26 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
         // `refuse_unreadable` first: a file replaced by a FIFO since the
         // listing would block `File::open` for ever and hold this thread
         // (#399).
-        let progress = match document::refuse_unreadable(&path).and_then(|()| File::open(&path)) {
-            Ok(file) => scan_file(file, &matcher, progress, cancel),
-            // Unreadable answers "no", complete: it will show nothing. Not
-            // retried until its stamp changes.
-            Err(err) => {
-                log::warn!("{}: {err}", path.display());
-                Progress {
-                    eof: true,
-                    ..progress
+        let progress = if views
+            .as_ref()
+            .is_some_and(|views| views.opens_in_command(&path))
+        {
+            Progress {
+                in_view: true,
+                eof: true,
+                ..Progress::default()
+            }
+        } else {
+            match document::refuse_unreadable(&path).and_then(|()| File::open(&path)) {
+                Ok(file) => scan_file(file, &matcher, progress, cancel),
+                // Unreadable answers "no", complete: it will show nothing. Not
+                // retried until its stamp changes.
+                Err(err) => {
+                    log::warn!("{}: {err}", path.display());
+                    Progress {
+                        eof: true,
+                        ..progress
+                    }
                 }
             }
         };
@@ -307,6 +349,7 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
             "{}: {} in {:.1?}",
             path.display(),
             match progress.answer(&matcher) {
+                _ if progress.in_view => "not read: it opens in a command view",
                 Some(true) => "yes",
                 Some(false) => "no",
                 None => "not known yet",
@@ -569,6 +612,26 @@ pub fn scan<R: BufRead>(
     cancel: &AtomicBool,
 ) -> Progress {
     scan_lines(ByteLines::new(reader), matcher, progress, cancel)
+}
+
+/// Every line of `lines`, matched to the end: the bitsets of lines already
+/// in memory, such as a command view's (ADR 0006). No early exit, so `seen`
+/// is complete and a later filter toggle answers with no new pass.
+#[must_use]
+pub fn scan_all<'a>(lines: impl Iterator<Item = Cow<'a, str>>, matcher: &Matcher) -> Progress {
+    let mut pass = matcher.pass();
+    let mut seen = Vec::new();
+    for line in lines {
+        let bits = pass.bits(&line);
+        if !seen.contains(&bits) {
+            seen.push(bits);
+        }
+    }
+    Progress {
+        seen,
+        eof: true,
+        ..Progress::default()
+    }
 }
 
 /// One line at a time from a file, in the encoding it was sniffed as.
@@ -1024,6 +1087,7 @@ mod tests {
                 seen: seen.to_vec(),
                 scanned_to: 0,
                 eof,
+                in_view: false,
             },
         }
     }
@@ -1135,11 +1199,74 @@ mod tests {
                     progress,
                 }],
                 dir: PathBuf::new(),
+                views: None,
             },
             &tx,
             &never(),
         );
         rx.recv().expect("one result")
+    }
+
+    /// A file that opens in a command view is not read (ADR 0006): its raw
+    /// bytes are not the lines the filters run on. Its answer is `in_view`,
+    /// never a "no" from bytes the user does not see. A file of no command
+    /// row is read as before.
+    #[test]
+    fn a_file_that_opens_in_a_command_view_is_not_read() {
+        use crate::views::FileType;
+        use crate::views::command::{Command, Commands};
+        use crate::views::cycle::{Steps, Table};
+        let dir = crate::fixtures::fixture_dir("scan_in_view");
+        let (ips, log) = (dir.join("a.ips"), dir.join("b.log"));
+        std::fs::write(&ips, "alpha\n").expect("write");
+        std::fs::write(&log, "alpha\n").expect("write");
+        let (table, _) = Table::build(
+            &[FileType::with_view_names("*.ips", &["dump"])],
+            &Commands::of([("dump", Command::of(&["cat"]))]),
+        );
+        let steps = Steps::new(&table);
+        let views = Views {
+            table: Arc::new(table),
+            steps,
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let file = |index, path: &Path| FileToScan {
+            index,
+            path: path.to_path_buf(),
+            stamp: None,
+            progress: Progress::default(),
+        };
+        worker(
+            Request {
+                cache_id: 1,
+                matcher: matcher(&["alpha"], &[]),
+                files: vec![file(0, &ips), file(1, &log)],
+                dir: dir.clone(),
+                views: Some(views),
+            },
+            &tx,
+            &never(),
+        );
+        let m = matcher(&["alpha"], &[]);
+        let ips = rx.recv().expect("ips result");
+        assert!(ips.progress.in_view, "a command-view file was read");
+        assert_eq!(ips.progress.seen, Vec::<crate::filter::Bits>::new());
+        assert_eq!(ips.progress.answer(&m), None, "the scan claims an answer");
+        let log = rx.recv().expect("log result");
+        assert!(!log.progress.in_view);
+        assert_eq!(log.progress.answer(&m), Some(true));
+    }
+
+    /// `scan_all` reads every line, past the first that marks the file, so
+    /// its bitsets are complete.
+    #[test]
+    fn scan_all_records_every_bitset_and_is_complete() {
+        let m = matcher(&["alpha", "beta"], &[]);
+        let lines = ["alpha", "beta", "gamma"].map(Cow::Borrowed);
+        let progress = scan_all(lines.into_iter(), &m);
+        assert!(progress.eof);
+        assert_eq!(progress.seen.len(), 3, "it stopped early");
+        assert_eq!(progress.answer(&m), Some(true));
     }
 
     /// A pass ends with one `Debug` record, and each file has its answer and
@@ -1166,6 +1293,7 @@ mod tests {
                 matcher: matcher(&["alpha"], &[]),
                 files: vec![file(0, &yes), file(1, &no)],
                 dir: dir.clone(),
+                views: None,
             },
             &tx,
             &never(),
@@ -1201,6 +1329,7 @@ mod tests {
             seen: vec![0],
             scanned_to: 6,
             eof: false,
+            in_view: false,
         };
 
         let result = work(&path, old, partial);
@@ -1219,6 +1348,7 @@ mod tests {
             seen: vec![0],
             scanned_to: 6,
             eof: false,
+            in_view: false,
         };
 
         let result = work(&path, stamp(&path).ok(), partial);
@@ -1283,6 +1413,7 @@ mod tests {
             seen: vec![KEPT],
             scanned_to,
             eof: true,
+            in_view: false,
         }
     }
 
@@ -1490,6 +1621,7 @@ mod tests {
             matcher: matcher(&["alpha"], &[]),
             files: vec![],
             dir: PathBuf::new(),
+            views: None,
         });
         recording.cancel();
 
@@ -1520,6 +1652,7 @@ mod tests {
                 matcher: matcher(&["alpha"], &[]),
                 files: vec![],
                 dir: PathBuf::new(),
+                views: None,
             },
         );
         Scan::cancel(&handle);

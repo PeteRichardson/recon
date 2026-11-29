@@ -65,6 +65,7 @@ fn a_scanner_thread_answers_every_file_it_is_given() {
                 progress: Progress::default(),
             },
         ],
+        views: None,
     });
 
     let mut results = collect(&rx, 3);
@@ -120,6 +121,7 @@ fn no_workers_result_is_lost_across_a_handoff() {
             stamp: None,
             progress: Progress::default(),
         }],
+        views: None,
     };
 
     scanner.start(request(1));

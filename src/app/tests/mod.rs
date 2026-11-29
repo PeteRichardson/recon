@@ -550,6 +550,7 @@ fn scanned(app: &App, row: usize, seen: Vec<filter::Bits>, eof: bool) -> scan::S
             seen,
             scanned_to: 1,
             eof,
+            in_view: false,
         },
     }
 }

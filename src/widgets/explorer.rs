@@ -153,6 +153,10 @@ pub(crate) enum Match {
     /// you do not hide what you have not read.
     #[default]
     Unknown,
+    /// The file opens in a command view, whose lines the scan does not read
+    /// (ADR 0006): only the view can answer, when it opens. Drawn and kept
+    /// as `Unknown` is, but never "not scanned yet": no scan will come.
+    InView,
     No,
     Yes(Style),
 }
@@ -424,7 +428,7 @@ impl Explorer<'_> {
                     _ => match entry.matched {
                         Match::Yes(style) => Some(style),
                         Match::No => Some(dim),
-                        Match::Unknown => None,
+                        Match::Unknown | Match::InView => None,
                     },
                 };
                 let style = decided.unwrap_or_else(|| entry.style(dim));
@@ -881,7 +885,7 @@ impl Explorer<'_> {
                 matched: match entry.matched {
                     Match::Yes(_) => Some(true),
                     Match::No => Some(false),
-                    Match::Unknown => None,
+                    Match::Unknown | Match::InView => None,
                 },
             })
             .collect()

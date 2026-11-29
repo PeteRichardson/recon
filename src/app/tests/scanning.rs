@@ -103,6 +103,7 @@ fn a_toggle_with_every_answer_cached_issues_no_scan() {
                     seen,
                     scanned_to: 1,
                     eof: true,
+                    in_view: false,
                 },
             },
         );
@@ -172,6 +173,7 @@ fn a_peek_round_trip_issues_no_scan() {
                     seen: vec![0],
                     scanned_to: 1,
                     eof: true,
+                    in_view: false,
                 },
             },
         );
@@ -212,6 +214,7 @@ fn a_matched_file_takes_the_colour_of_the_filter_that_selected_it() {
                 seen: vec![0b10],
                 scanned_to: 1,
                 eof: true,
+                in_view: false,
             },
         },
     );
@@ -598,6 +601,7 @@ fn a_toggle_trusts_the_cached_stamp() {
                     seen: vec![0],
                     scanned_to: 1,
                     eof: true,
+                    in_view: false,
                 },
             },
         );
@@ -632,6 +636,7 @@ fn a_resume_carries_the_held_stamp() {
                 seen: vec![0],
                 scanned_to: 1,
                 eof: false,
+                in_view: false,
             },
         },
     );
