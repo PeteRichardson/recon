@@ -36,7 +36,7 @@ impl App<'_> {
             return;
         }
         match action {
-            // `q`'s `DEFAULT` row carries no modifier (see `label_matches`),
+            // `q`'s `DEFAULT` row carries no modifier (see `Chord::matches`),
             // so a modified key — e.g. Ctrl-f, which the file view uses for
             // page-down — never resolves to this action and reaches the
             // focused widget instead.

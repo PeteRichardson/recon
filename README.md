@@ -790,9 +790,14 @@ A key is spelled as one of:
 - one of the named keys — `Backspace`, `Enter`, `Left`, `Right`, `Up`,
   `Down`, `Home`, `End`, `PageUp`, `PageDown`, `Tab`, `BackTab`, `Delete`,
   `Insert`, `Esc` — optionally with a `Ctrl-` or `Alt-` prefix
-- `F` followed by digits, `F1` through `F12`, optionally with a `Ctrl-` or
-  `Alt-` prefix
-- a character range such as `1-9`, which binds every key in it. A `Ctrl-` or
+- `F` followed by a number, such as `F5`, optionally with a `Ctrl-` or
+  `Alt-` prefix. Each one is a different key: `F5` binds `F5` alone, and
+  `F6` stays free
+- a character range such as `1-9`, which binds every key in it. Both ends
+  must be printable characters: a range that starts or ends on a control
+  character is refused by name, because no terminal sends one as a
+  character. A range of other printable characters, such as `à-ÿ`, is
+  valid. A `Ctrl-` or
   `Alt-` prefix covers the whole range, so `Ctrl-1-9` is `Ctrl-1` through
   `Ctrl-9`. A prefixed range that would reach the space bar is refused by
   name, because recon has no spelling for a modified space bar and so could
