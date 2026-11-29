@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.13.0 — 2026-11-29
+
+recon now shows its status in the Rex and iTerm2 tabs, and batch mode filters the same view that the TUI shows.
+
+### Breaking changes
+
+- **Shift and h, j, k or l move one page.** Before, long lines needed many presses of `l`, or the mouse on the scroll bar. Now `H` and `L` move the file view left and right by one page (the text width less 8 columns) from any pane, and the cursor does not move. `J` and `K` move the focused pane down and up by one page, as PageDown and PageUp do. The set picker moves from `L` to `P`, and `H` no longer toggles hide mode: use `u` or `Ctrl-h`, or set the keys again in `[keymap]`. ([#644](https://github.com/PeteRichardson/recon/issues/644))
+- **Batch mode filters the same view as the TUI.** Before, `--emit lines` read the raw lines of each file, so a filter written for a command view (for example, JSON from a command) gave different results in batch mode and in the TUI. Now a file that one of your own `[[filetype]]` rows names is read in the first view of its cycle that has lines. A file that no row of yours names is read raw, as before. If a view fails, recon skips that file, writes `recon: VIEW failed on PATH: reason` to stderr and exits with code 2. `--view NAME` reads every file in one view, and `--raw` gives the old raw output. `-x`/`--fail-fast` (or `[batch] fail_fast`) stops at the first file that fails, and `--no-fail-fast` turns this off. ([#651](https://github.com/PeteRichardson/recon/issues/651))
+
+### Features
+
+- **Rex shows when recon is busy, on which file, and how far the work is.** Before, Rex showed recon as idle during a long filter pass, a late load or a running command. Now recon reports each type of busy work to Rex as `working`, and a filter pass also reports its percent. You can see this from a different tab. ([#639](https://github.com/PeteRichardson/recon/issues/639))
+- **Rex shows which file recon shows.** Before, the Rex Activity popup showed nothing for a pane with recon in it. Now recon reports the file name, the number of filters and the shown and total lines, for example `app.log · 3 filters · 1204/88k lines`. The status goes away when you exit recon. `[terminal] status = "auto" | "on" | "off"` controls the reports; `auto` reports only in Rex. ([#638](https://github.com/PeteRichardson/recon/issues/638))
+- **Rex marks the tab when long work ends.** When busy work of 2 seconds or more ends, recon reports `done` with the result, for example `filtered app.log: 1204 of 88k lines`. Rex marks the tab and can send a notification, so you know when a large file is ready. The next key press sets the status to idle again. ([#640](https://github.com/PeteRichardson/recon/issues/640))
+- **You can browse a piped list of files in the TUI.** Before, `--files-from` worked only in batch mode. Now the explorer shows the files in the order of the list, and a list from a pipe shows each file when its line arrives. Files with the same name get names from their paths, for example `a__log.txt`. One warning names all the paths that do not exist. ([#519](https://github.com/PeteRichardson/recon/issues/519))
+- **iTerm2 shows recon's status.** Before, iTerm2 users saw no status from recon. Now the iTerm2 tab shows the same status text that Rex gets, with a dot (orange while recon is busy, green after long work) and a progress bar during long work. A filter pass shows its percent. ([#641](https://github.com/PeteRichardson/recon/issues/641))
+- **The editor opens at the cursor's column.** Before, `o` and `O` sent only the line, so the editor put its cursor at the start of the line. Now the new `{column}` placeholder gives the column of the cursor, and the zed, vscode and sublime flavours and the default command use `{file}:{line}:{column}`. The idea and nvim flavours still open at the line only. ([#454](https://github.com/PeteRichardson/recon/issues/454))
+
+### Fixes
+
+- **Each function key does only its own action.** Before, a `[keymap]` line for one function key, for example F5, also bound F6 to F12, and an error about two function keys did not name the key. Now F5 binds only F5, and error messages and `--print-keymap` name the key. ([#251](https://github.com/PeteRichardson/recon/issues/251), [#257](https://github.com/PeteRichardson/recon/issues/257))
+- **recon refuses a key range that ends on a control character.** Before, recon accepted such a range and bound keys that you cannot press, and `--print-keymap` wrote control characters. Now recon refuses the range. A range of printable non-ASCII characters, such as `à-ÿ`, is still correct. ([#262](https://github.com/PeteRichardson/recon/issues/262))
+
 ## Unreleased
 
 ### Breaking changes
