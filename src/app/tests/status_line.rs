@@ -9,9 +9,14 @@ fn pane_bottom_row(app: &mut App) -> u16 {
     app.render(AREA, &mut buf);
     (0..AREA.height)
         .rev()
-        // Plain or thick: a focused pane draws a heavy border, so its
-        // own corner is `┗` rather than `└`.
-        .find(|&y| (0..AREA.width).any(|x| matches!(buf[(x, y)].symbol(), "└" | "┗")))
+        // Plain or focused: a focused pane draws `FOCUS_BORDER`, so its
+        // own corner is not `└`.
+        .find(|&y| {
+            (0..AREA.width).any(|x| {
+                let s = buf[(x, y)].symbol();
+                s == "└" || s == crate::widgets::FOCUS_BORDER.bottom_left
+            })
+        })
         .expect("no bordered pane was drawn")
 }
 
@@ -132,7 +137,7 @@ fn no_filter_state_is_reported_without_filters() {
         "reported filter state when no filters exist: {bottom}"
     );
     assert!(
-        !bottom.contains('└') && !bottom.contains('┗'),
+        !bottom.contains('└') && !bottom.contains(crate::widgets::FOCUS_BORDER.bottom_left),
         "the panes still reach the bottom row, so the layout still shifts: {bottom}"
     );
 }

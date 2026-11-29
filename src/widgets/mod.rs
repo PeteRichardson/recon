@@ -11,8 +11,28 @@ pub(crate) mod picker;
 pub(crate) mod setpicker;
 
 use ratatui::prelude::{Color, Style};
-use ratatui::widgets::{Block, BorderType};
+use ratatui::symbols::border;
+use ratatui::widgets::Block;
 use std::path::PathBuf;
+
+/// The focused pane's frame: an even band on all four sides.
+///
+/// A cell is about twice as tall as it is wide, so a half-height band
+/// (`▀ ▄`) looks twice as thick as a half-width one (`▌ ▐`). The top and
+/// bottom are a quarter of the cell's height, to match the half-width sides.
+/// No older character fills a half-width side *and* a quarter-height edge,
+/// so the corners are Unicode 16 octants; the `▛`-style quadrants left a
+/// bump at each corner.
+pub(crate) const FOCUS_BORDER: border::Set = border::Set {
+    top_left: "\u{1CD4A}",         // block octant-12357
+    top_right: "\u{1CD98}",        // block octant-12468
+    bottom_left: "\u{1CDC0}",      // block octant-13578
+    bottom_right: "\u{1CDD5}",     // block octant-24678
+    vertical_left: "\u{258C}",     // left half block
+    vertical_right: "\u{2590}",    // right half block
+    horizontal_top: "\u{1FB82}",   // upper one quarter block
+    horizontal_bottom: "\u{2582}", // lower one quarter block
+};
 
 /// The bordered block every pane draws, carrying whether it has focus.
 ///
@@ -27,13 +47,17 @@ use std::path::PathBuf;
 /// terminal with no colour whatsoever. Green because it is already this app's
 /// focus colour, so nothing new is introduced.
 ///
+/// The weight is a band about half a cell-width thick on all four sides
+/// ([`FOCUS_BORDER`]), not the thick box line (`┏━┓┃`). In many fonts `━` is
+/// only a little heavier than `─`, so the focused pane was easy to miss.
+///
 /// One helper rather than four call sites styling their own blocks — the
 /// filter pane alone builds two, and they are exactly where a copy would drift.
 pub(crate) fn pane_block<'a>(title: impl Into<ratatui::text::Line<'a>>, active: bool) -> Block<'a> {
     let block = Block::bordered().title(title);
     if active {
         block
-            .border_type(BorderType::Thick)
+            .border_set(FOCUS_BORDER)
             .border_style(Style::new().fg(Color::Green))
     } else {
         block

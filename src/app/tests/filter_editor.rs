@@ -888,7 +888,7 @@ fn n_says_when_there_is_no_unmarked_match() {
     assert_eq!(message(&app), Some("no unmarked match"), "no pattern");
 }
 
-/// Tab moves the thick green frame of a focused pane between the lines and
+/// Tab moves the green frame of a focused pane between the lines and
 /// the pattern.
 #[test]
 fn the_focused_part_has_the_focused_frame() {
@@ -902,14 +902,22 @@ fn the_focused_part_has_the_focused_frame() {
         let panel = AREA.height - 1 - 9;
         (buf[(0, 0)].clone(), buf[(0, panel)].clone())
     };
-    let thick = |cell: &ratatui::buffer::Cell| cell.symbol() == "┏" && cell.fg == Color::Green;
+    let focused = |cell: &ratatui::buffer::Cell| {
+        cell.symbol() == crate::widgets::FOCUS_BORDER.top_left && cell.fg == Color::Green
+    };
 
     let (lines, pattern) = corners(&mut app);
-    assert!(!thick(&lines) && thick(&pattern), "{lines:?} {pattern:?}");
+    assert!(
+        !focused(&lines) && focused(&pattern),
+        "{lines:?} {pattern:?}"
+    );
 
     key(&mut app, KeyCode::Tab);
     let (lines, pattern) = corners(&mut app);
-    assert!(thick(&lines) && !thick(&pattern), "{lines:?} {pattern:?}");
+    assert!(
+        focused(&lines) && !focused(&pattern),
+        "{lines:?} {pattern:?}"
+    );
 }
 
 /// A line the pattern does not match is not an unmarked match.
