@@ -19,6 +19,7 @@ use cycle::{Head, Steps, Table};
 use read::{Contents, MAX_PREVIEW_BYTES, PREVIEW_LINES};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// One way the file view shows a file. `Table::view_name` gives its name.
@@ -84,6 +85,40 @@ pub(crate) struct Job {
     /// Where a command view's large output goes, and from what size
     /// (#573).
     pub(crate) spooling: spool::Spooling,
+    /// Set when the job's result is no longer wanted: a running command is
+    /// killed (#659). `None` for a view job, which runs to its end.
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Job {
+    /// A job for the whole of `path`, as no one waits for it on screen:
+    /// the default steps, no pixels, no icons, no cancel.
+    pub(crate) fn whole(
+        path: &std::path::Path,
+        table: &Arc<Table>,
+        spooling: &spool::Spooling,
+        index_bytes: u64,
+    ) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            extent: Extent::Full,
+            table: Arc::clone(table),
+            steps: Steps::new(table),
+            px: 0,
+            prefetch: false,
+            icons: crate::filetype::Icons::Off,
+            index_bytes,
+            spooling: spooling.clone(),
+            cancel: None,
+        }
+    }
+
+    /// Whether the job was cancelled.
+    fn cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    }
 }
 
 /// The file's row in the table and the view of its cycle that the job ran.
@@ -158,17 +193,7 @@ pub(crate) fn run(job: &Job, cache: Option<&Cache>) -> Done {
     let cached = cache.zip(meta.as_ref().and_then(|meta| Key::with_meta(path, meta)));
     // Read for every file, not only when a row asks: the title shows the
     // type (#467). The cache keeps it to one read per version of the file.
-    let head = if let Some((cache, key)) = &cached
-        && let Some(head) = cache.head(key)
-    {
-        head
-    } else {
-        let head = read::head(path);
-        if let Some((cache, key)) = &cached {
-            cache.set_head(key, head);
-        }
-        head
-    };
+    let head = cached_head(path, cached.as_ref().map(|(cache, key)| (*cache, key)));
     let facts = head.mime.map(|mime| Facts {
         modified,
         size: meta.as_ref().map(std::fs::Metadata::len),
@@ -183,10 +208,52 @@ pub(crate) fn run(job: &Job, cache: Option<&Cache>) -> Done {
         && job
             .table
             .command(view)
-            .is_some_and(|command| !command.prefetch || command.spool)
+            .is_some_and(|command| !command.runs_unasked())
     {
         return done(Contents::default(), shown);
     }
+    let size = meta.as_ref().map(std::fs::Metadata::len);
+    match cached_view(job, view, cached, size) {
+        Viewed::Read(contents) => done(contents, shown),
+        // A spool is for the file on screen: a prefetch that went past the
+        // threshold kills its command, and the file runs it again when the
+        // user comes to it.
+        Viewed::Spooled(contents, spool) if !job.prefetch => Done {
+            spool: Some(spool),
+            ..done(contents, shown)
+        },
+        // A view job has no cancel, so only a prefetch spool comes here.
+        Viewed::Spooled(..) | Viewed::Cancelled => done(Contents::default(), shown),
+    }
+}
+
+/// The head of `path`, from `cached` when a job already read it, else read
+/// and kept there.
+pub(crate) fn cached_head(path: &std::path::Path, cached: Option<(&Cache, &Key)>) -> Head {
+    if let Some((cache, key)) = cached
+        && let Some(head) = cache.head(key)
+    {
+        return head;
+    }
+    let head = read::head(path);
+    if let Some((cache, key)) = cached {
+        cache.set_head(key, head);
+    }
+    head
+}
+
+/// What [`cached_view`] gives.
+enum Viewed {
+    Read(Contents),
+    /// The output goes to a spool, which is never kept in the cache.
+    Spooled(Contents, spool::Spool),
+    /// The job was cancelled while its command ran: nothing to keep.
+    Cancelled,
+}
+
+/// `job`'s file in `view`: from the cache when a job already read it, else
+/// read and kept there. `size` is the file's, for the log.
+fn cached_view(job: &Job, view: View, cached: Option<(&Cache, Key)>, size: Option<u64>) -> Viewed {
     let name = job.table.view_name(view);
     if let Some((cache, key)) = &cached {
         if let Some(contents) = cache.get(key, view, job.extent) {
@@ -196,40 +263,33 @@ pub(crate) fn run(job: &Job, cache: Option<&Cache>) -> Done {
                 "view job: {}, cache hit",
                 job_names(job, name)
             );
-            return done(contents, shown);
+            return Viewed::Read(contents);
         }
         crate::logging::count(&crate::logging::CACHE_MISSES);
     }
     let started = Instant::now();
     let (contents, extent, spool) = read_view(job, view);
-    // A spool is for the file on screen, and is never kept: a prefetch
-    // that went past the threshold kills its command, and the file runs
-    // it again when the user comes to it.
+    if job.cancelled() {
+        return Viewed::Cancelled;
+    }
     if let Some(spool) = spool {
         log::log!(
             job_level(job),
             "view job: {}, spooled",
             job_names(job, name)
         );
-        if job.prefetch {
-            return done(Contents::default(), shown);
-        }
-        return Done {
-            spool: Some(spool),
-            ..done(contents, shown)
-        };
+        return Viewed::Spooled(contents, spool);
     }
     let cache_state = if cached.is_some() {
         ", cache miss"
     } else {
         ", no cache"
     };
-    let size = meta.as_ref().map(std::fs::Metadata::len);
     log_job(job, name, cache_state, &contents, size, started.elapsed());
     if let Some((cache, key)) = cached {
         cache.put(key, view, extent, &contents);
     }
-    done(contents, shown)
+    Viewed::Read(contents)
 }
 
 /// The whole of `path` in `view`, for batch mode (#651): its lines, or
@@ -243,18 +303,8 @@ pub(crate) fn whole_lines(
     spooling: &spool::Spooling,
     index_bytes: u64,
 ) -> Result<Arc<crate::lines::Lines>, String> {
-    let job = Job {
-        path: path.to_path_buf(),
-        extent: Extent::Full,
-        table: Arc::clone(table),
-        // `try_view` takes the view as given, and reads no steps.
-        steps: Steps::new(table),
-        px: 0,
-        prefetch: false,
-        icons: crate::filetype::Icons::Off,
-        index_bytes,
-        spooling: spooling.clone(),
-    };
+    // `try_view` takes the view as given, and reads no steps.
+    let job = Job::whole(path, table, spooling, index_bytes);
     let (contents, _, spool) = try_view(&job, view)?;
     // Raw and table give a binary file's refusal here, not as an error.
     if let Some(reason) = contents.fallback {
@@ -263,6 +313,24 @@ pub(crate) fn whole_lines(
     match spool {
         Some(spool) => spool.wait_lines().map(Arc::new),
         None => Ok(contents.lines),
+    }
+}
+
+/// The whole of `job`'s file in `view`, a command view, for the explorer's
+/// scan (#659): the lines that the view shows. They come from `cache` when a
+/// view job already read them, and go into it for the view to use. A
+/// command that fails gives raw, as the view falls back to raw. `None` when
+/// the output went to a spool: a large output, which the scan does not
+/// wait for, or when the job was cancelled.
+pub(crate) fn scan_lines(
+    job: &Job,
+    view: View,
+    cache: Option<&Cache>,
+) -> Option<Arc<crate::lines::Lines>> {
+    let cached = cache.zip(Key::of(&job.path));
+    match cached_view(job, view, cached, None) {
+        Viewed::Read(contents) => Some(contents.lines),
+        Viewed::Spooled(..) | Viewed::Cancelled => None,
     }
 }
 
@@ -335,8 +403,17 @@ fn log_job(
 /// are, so that prefetch does not run a failing command again on each move.
 ///
 /// A command whose output went to a spool (#573) gives the spool too.
+///
+/// A cancelled job reads nothing in place of its command: no one waits for
+/// it, and its message is not kept in the cache.
 fn read_view(job: &Job, view: View) -> (Contents, Extent, Option<spool::Spool>) {
-    try_view(job, view).unwrap_or_else(|reason| fall_back(job, reason))
+    try_view(job, view).unwrap_or_else(|reason| {
+        if job.cancelled() {
+            (Contents::message(reason), Extent::Full, None)
+        } else {
+            fall_back(job, reason)
+        }
+    })
 }
 
 /// [`read_view`] with no fall back: a command or image view that fails
@@ -346,7 +423,16 @@ fn try_view(job: &Job, view: View) -> Result<(Contents, Extent, Option<spool::Sp
     let path = &job.path;
     if let Some(command) = job.table.command(view) {
         let mime = command.output.as_deref();
-        let output = command::run(command, path, job.px, &job.spooling, job.index_bytes);
+        let never = AtomicBool::new(false);
+        let cancel = job.cancel.as_deref().unwrap_or(&never);
+        let output = command::run(
+            command,
+            path,
+            job.px,
+            &job.spooling,
+            job.index_bytes,
+            cancel,
+        );
         let (contents, spool) = match output {
             Ok(command::Output::Bytes(output)) if command.is_image() => {
                 (read::image_bytes(&output), None)
@@ -412,6 +498,7 @@ pub(crate) mod tests {
             icons: crate::filetype::Icons::Off,
             index_bytes: crate::document::INDEX_BYTES,
             spooling: spool::Spooling::default(),
+            cancel: None,
         }
     }
 

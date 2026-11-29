@@ -34,6 +34,11 @@ pub(crate) trait Executor {
     fn prefetch(&mut self, jobs: Vec<Job>);
     /// The next answer, waiting no more than `timeout`.
     fn recv_timeout(&mut self, timeout: Duration) -> Option<Answer>;
+    /// The cache the jobs read from and keep to, for the explorer's scan to
+    /// share (#659). `None` when nothing is cached.
+    fn cache(&self) -> Option<Arc<Cache>> {
+        None
+    }
 }
 
 /// Runs each request in the caller, at once, so that a test sees the
@@ -100,7 +105,7 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     ready: Condvar,
-    cache: Cache,
+    cache: Arc<Cache>,
     runner: Runner,
 }
 
@@ -118,14 +123,19 @@ pub(crate) struct Pool {
     sender: Sender<Answer>,
 }
 
+/// How many view jobs run at one time: two cores less than the machine
+/// has, for the UI and the explorer's scan, and at least one.
+pub(crate) fn workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .saturating_sub(2)
+        .max(1)
+}
+
 impl Pool {
     pub(crate) fn new() -> Self {
-        let workers = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .saturating_sub(2)
-            .max(1);
         let mut pool = Self::paused(Arc::new(|job, cache| run(job, Some(cache))));
-        pool.start(workers);
+        pool.start(workers());
         pool
     }
 
@@ -136,7 +146,7 @@ impl Pool {
             shared: Arc::new(Shared {
                 queue: Mutex::default(),
                 ready: Condvar::new(),
-                cache: Cache::default(),
+                cache: Arc::default(),
                 runner,
             }),
             answers,
@@ -211,6 +221,10 @@ impl Executor for Pool {
     fn recv_timeout(&mut self, timeout: Duration) -> Option<Answer> {
         self.answers.recv_timeout(timeout).ok()
     }
+
+    fn cache(&self) -> Option<Arc<Cache>> {
+        Some(Arc::clone(&self.shared.cache))
+    }
 }
 
 impl Drop for Pool {
@@ -242,6 +256,7 @@ mod tests {
             icons: crate::filetype::Icons::Off,
             index_bytes: crate::document::INDEX_BYTES,
             spooling: crate::views::spool::Spooling::default(),
+            cancel: None,
         }
     }
 

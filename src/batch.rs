@@ -636,16 +636,17 @@ fn collect_files(
     let mut emitted = 0;
     let mut failed = 0;
     let mut written = Ok(());
+    let index_bytes = inputs.index_bytes;
     for path in &inputs.files {
         let answer = match &matcher {
-            _ if parse => file_defines(path, filters, require.as_ref()),
-            Some(matcher) => file_matches(path, matcher),
-            None => open_input(path).map(|_| false),
+            _ if parse => file_defines(path, index_bytes, reading, filters, require.as_ref()),
+            Some(matcher) => file_matches(path, index_bytes, reading, matcher),
+            None => open_input(path).map(|_| false).map_err(Failure::Read),
         };
         let yes = match answer {
             Ok(yes) => yes,
-            Err(err) => {
-                warn(warnings, path, &err);
+            Err(failure) => {
+                failure.warn(warnings, path);
                 failed += 1;
                 if reading.fail_fast {
                     break;
@@ -687,36 +688,49 @@ fn open_input(path: &Path) -> io::Result<File> {
 }
 
 /// Whether the lines of `path` mark it under `matcher` — `Record::answer`'s
-/// rule, over a scan run to its answer. The same read as the explorer's, so a
-/// UTF-16 log is decoded here too (#357).
-fn file_matches(path: &Path, matcher: &Matcher) -> io::Result<bool> {
-    let progress = scan::scan_file(
-        open_input(path)?,
-        matcher,
-        Progress::default(),
-        &AtomicBool::new(false),
-    );
+/// rule, over a scan run to its answer. The lines are the ones `--emit
+/// lines` filters (#659): the file's view, else its raw text, read as the
+/// explorer reads it, so a UTF-16 log is decoded here too (#357).
+fn file_matches(
+    path: &Path,
+    index_bytes: u64,
+    reading: &Reading,
+    matcher: &Matcher,
+) -> Result<bool, Failure> {
+    let progress = match command_view(path, reading) {
+        None => scan::scan_file(
+            open_input(path).map_err(Failure::Read)?,
+            matcher,
+            Progress::default(),
+            &AtomicBool::new(false),
+        ),
+        Some(view) => scan::scan_all(
+            view_lines(path, view, index_bytes, reading)?.iter(),
+            matcher,
+        ),
+    };
     // The positive half of `scan::Record::answer`.
     Ok(matcher.marks(&progress.seen))
 }
 
 /// Whether any line of `path` is included by `filters`, read and evaluated
-/// as `--emit lines` reads a file with no view — raw, as the explorer's
-/// marks are, whatever the file's `[[filetype]]` row (ADR 0006). The whole file
-/// is read: a kind the grammar never names anywhere in the file falls back
-/// to keywords (`syntax::code_items`), so no line can answer early.
+/// as `--emit lines` reads it: in its view, else raw (#659). The whole
+/// file is read: a kind the grammar never names anywhere in the file falls
+/// back to keywords (`syntax::code_items`), so no line can answer early.
 ///
 /// A file `Document::read` refuses as binary has no grammar to parse, so
 /// it defines nothing: `Ok(false)`, not a failure.
 fn file_defines(
     path: &Path,
+    index_bytes: u64,
+    reading: &Reading,
     filters: &ActiveFilters,
     require: Option<&Matcher>,
-) -> io::Result<bool> {
-    let mut document = match Document::read(path) {
+) -> Result<bool, Failure> {
+    let mut document = match read_in_view(path, index_bytes, reading) {
         Ok(document) => document,
-        Err(err) if document::is_binary(&err) => return Ok(false),
-        Err(err) => return Err(err),
+        Err(Failure::Read(err)) if document::is_binary(&err) => return Ok(false),
+        Err(failure) => return Err(failure),
     };
     if !requires_met(&document, require) {
         return Ok(false);
@@ -792,21 +806,40 @@ impl Failure {
 /// `path` as batch mode filters it (#651): in the view `reading` gives
 /// it, else as raw lines.
 fn read_in_view(path: &Path, index_bytes: u64, reading: &Reading) -> Result<Document, Failure> {
-    let table = &reading.table;
-    let view = reading
-        .view
-        .or_else(|| table.batch_view(path, || crate::views::read::head(path)));
-    match view {
-        None | Some(View::Raw) => {
-            Document::read_with_threshold(path, index_bytes).map_err(Failure::Read)
-        }
-        Some(view) => crate::views::whole_lines(path, view, table, &reading.spooling, index_bytes)
-            .map(|lines| Document::for_file(path, lines))
-            .map_err(|reason| Failure::View {
-                name: table.view_name(view).to_string(),
-                reason,
-            }),
+    match command_view(path, reading) {
+        None => Document::read_with_threshold(path, index_bytes).map_err(Failure::Read),
+        Some(view) => view_lines(path, view, index_bytes, reading)
+            .map(|lines| Document::for_file(path, lines)),
     }
+}
+
+/// The view other than raw that `reading` gives `path`, if there is one:
+/// `--view NAME`, else the first view with lines of the file's own row.
+fn command_view(path: &Path, reading: &Reading) -> Option<View> {
+    reading
+        .view
+        .or_else(|| {
+            reading
+                .table
+                .batch_view(path, || crate::views::read::head(path))
+        })
+        .filter(|view| *view != View::Raw)
+}
+
+/// The whole of `path` in `view`, or why the view failed.
+fn view_lines(
+    path: &Path,
+    view: View,
+    index_bytes: u64,
+    reading: &Reading,
+) -> Result<Arc<crate::lines::Lines>, Failure> {
+    let table = &reading.table;
+    crate::views::whole_lines(path, view, table, &reading.spooling, index_bytes).map_err(|reason| {
+        Failure::View {
+            name: table.view_name(view).to_string(),
+            reason,
+        }
+    })
 }
 
 /// `recon: cannot read PATH: reason`, written as the failure is met.
@@ -1288,6 +1321,49 @@ mod tests {
         );
         let (lines, _, failed) = emitted(exit, &out);
         (lines, failed, String::from_utf8(warnings).expect("utf-8"))
+    }
+
+    /// The files `--emit files` lists for the filter `pattern`, the number
+    /// of failed files, and what it wrote to stderr.
+    fn listed(inputs: &Inputs, reading: &Reading, pattern: &str) -> (Vec<String>, usize, String) {
+        let mut out = Vec::new();
+        let mut warnings = Vec::new();
+        let exit = collect_files(
+            inputs,
+            reading,
+            &filters_matching(pattern),
+            &mut out,
+            &mut warnings,
+        );
+        let (lines, _, failed) = emitted(exit, &out);
+        (lines, failed, String::from_utf8(warnings).expect("utf-8"))
+    }
+
+    /// `--emit files` matches a file on the lines of its view (#659), as
+    /// `--emit lines` does: a file whose view has the match is listed, one
+    /// whose raw text alone has it is not, and a view that fails skips its
+    /// file.
+    #[test]
+    fn files_are_matched_on_the_lines_of_their_view() {
+        let inputs = from_stdin(
+            "batch_files_view",
+            &[("a.cmd", "raw miss\n"), ("b.log", "b hit\n")],
+        );
+        let a = inputs.files[0].display().to_string();
+        let b = inputs.files[1].display().to_string();
+
+        let (files, failed, _) = listed(&inputs, &command_reading("echo view hit"), "hit");
+        assert_eq!(files, [a.clone(), b.clone()]);
+        assert_eq!(failed, 0);
+
+        let (files, _, _) = listed(&inputs, &command_reading("echo view"), "raw");
+        assert_eq!(files, Vec::<String>::new(), "the raw text was matched");
+
+        let (files, failed, warnings) =
+            listed(&inputs, &command_reading("echo boom >&2; exit 3"), "hit");
+        assert_eq!(files, [b]);
+        assert_eq!(failed, 1);
+        assert_eq!(warnings, format!("recon: cmd failed on {a}: boom\n"));
     }
 
     /// The lines a batch run filters are the first view of the file's own

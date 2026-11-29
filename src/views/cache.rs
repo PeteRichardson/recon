@@ -27,9 +27,7 @@ pub(crate) struct Key {
 
 impl Key {
     /// The key for `path` as it is on disk now, or `None` when it cannot be
-    /// stat'd: a file with no stamp is not cached. Test-only: a job uses
-    /// `with_meta`.
-    #[cfg(test)]
+    /// stat'd: a file with no stamp is not cached. A job uses `with_meta`.
     pub(crate) fn of(path: &Path) -> Option<Self> {
         Some(Self {
             path: path.to_path_buf(),

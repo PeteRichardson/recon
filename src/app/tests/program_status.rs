@@ -81,7 +81,7 @@ pub(super) fn frame(app: &mut App) {
 
 /// Wait for the explorer scan that a new filter starts, so that the next
 /// frame reports the view, not the scan.
-fn wait_for_scan(app: &mut App) {
+pub(super) fn wait_for_scan(app: &mut App) {
     app.refresh_scan(false);
     let start = std::time::Instant::now();
     loop {

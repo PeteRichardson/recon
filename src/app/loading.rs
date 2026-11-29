@@ -146,6 +146,7 @@ impl Loading {
             icons: self.icons,
             index_bytes: self.index_bytes,
             spooling: self.spooling.clone(),
+            cancel: None,
         }
     }
 
@@ -186,16 +187,20 @@ impl Loading {
     }
 
     /// The view table and the steps, for a scan to tell which files open
-    /// in a command view.
+    /// in a command view, and what it needs to run one (#659): the view
+    /// cache is shared, so a file the scan ran its view for opens at once.
     pub(super) fn scan_views(&self) -> crate::scan::Views {
         crate::scan::Views {
             table: Arc::clone(&self.table),
             steps: self.steps.clone(),
+            cache: self.executor.cache(),
+            spooling: self.spooling.clone(),
+            index_bytes: self.index_bytes,
         }
     }
 
     /// The steps, which a scan's answers depend on: a step to or from a
-    /// command view changes which files the scan can read.
+    /// command view changes which lines the scan matches.
     pub(super) fn steps(&self) -> &Steps {
         &self.steps
     }
