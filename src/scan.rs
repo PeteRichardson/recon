@@ -33,10 +33,12 @@ use std::time::{Instant, SystemTime};
 /// than restart. `eof` says whether `seen` is complete — or an error ended
 /// the read; either way nothing more can be read.
 ///
-/// `in_view` says that the file opens in a command view, so the scan did
-/// not read it: the filters run on the lines of the view (ADR 0006), and
-/// the raw bytes cannot say which of those lines match. `seen` is then
-/// empty and the answer is never known from the scan.
+/// `in_view` says that the file opens in a command view that a scan does
+/// not run (`prefetch = false`, `spool = true`, or a picture), so the scan
+/// did not read it: the filters run on the lines of the view (ADR 0006),
+/// and the raw bytes cannot say which of those lines match. `seen` is then
+/// empty and the answer is never known from the scan. A command view that
+/// a scan runs gives its lines' answer, not `in_view` (#659).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub seen: Vec<crate::filter::Bits>,
@@ -46,6 +48,17 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// A file whose command view the scan did not run, or whose output went
+    /// to a spool: `in_view`, and nothing more to read.
+    #[must_use]
+    pub fn not_run() -> Self {
+        Self {
+            in_view: true,
+            eof: true,
+            ..Self::default()
+        }
+    }
+
     /// As [`Record::answer`], which is this under the stamp it was read at.
     #[must_use]
     pub fn answer(&self, m: &Matcher) -> Option<bool> {
@@ -156,25 +169,88 @@ pub struct Request {
     /// The directory the files are listed in, for the log (#491).
     pub dir: PathBuf,
     /// Which view each file opens in. A file that opens in a command view
-    /// is not read: its answer is `in_view`. `None` reads every file.
+    /// is matched on the lines of the view, or is `in_view` when a scan
+    /// does not run that command. `None` reads every file raw.
     pub views: Option<Views>,
 }
 
-/// The view table and the cycle steps, as the file view has them when a
-/// scan starts: what says which files open in a command view.
+/// What the file view has when a scan starts: the view table and the cycle
+/// steps say which view each file opens in, and the rest is what a scan
+/// needs to run a command view (#659).
 #[derive(Debug, Clone)]
 pub struct Views {
     pub(crate) table: Arc<crate::views::cycle::Table>,
     pub(crate) steps: crate::views::cycle::Steps,
+    /// The view cache (ADR 0007), shared with the view pool: a file that the
+    /// scan ran its view for opens with no second run.
+    pub(crate) cache: Option<Arc<crate::views::cache::Cache>>,
+    pub(crate) spooling: crate::views::spool::Spooling,
+    pub(crate) index_bytes: u64,
+}
+
+/// How a scan reads a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opens {
+    /// Its raw bytes are what the view shows.
+    Raw,
+    /// It opens in a command view that the scan must not run: one with
+    /// `prefetch = false` or `spool = true`, or one that makes a picture.
+    /// Its answer is `in_view`.
+    NotRun,
+    /// It opens in this command view, whose lines the scan matches.
+    Command(crate::views::View),
 }
 
 impl Views {
-    /// Whether `path` opens in a command view, whose lines are not the
-    /// file's. Reads the file's head only when a row asks for it.
-    pub(crate) fn opens_in_command(&self, path: &Path) -> bool {
-        let row = self.table.row_for(path, || crate::views::read::head(path));
+    /// The views of `table` with no `-` step taken and no cache.
+    #[cfg(test)]
+    pub(crate) fn new(table: Arc<crate::views::cycle::Table>) -> Self {
+        Self {
+            steps: crate::views::cycle::Steps::new(&table),
+            table,
+            cache: None,
+            spooling: crate::views::spool::Spooling::default(),
+            index_bytes: document::INDEX_BYTES,
+        }
+    }
+
+    /// How the scan reads `path`. Reads the file's head only when a row
+    /// asks for it, and from the cache when a view job already read it.
+    fn opens(&self, path: &Path) -> Opens {
+        let head = || {
+            let key = crate::views::cache::Key::of(path);
+            let cached = self.cache.as_deref().zip(key.as_ref());
+            crate::views::cached_head(path, cached)
+        };
+        let row = self.table.row_for(path, head);
         let view = self.steps.view(&self.table, row, path);
-        self.table.command(view).is_some()
+        match self.table.command(view) {
+            None => Opens::Raw,
+            Some(command) if !command.runs_unasked() || command.is_image() => Opens::NotRun,
+            Some(_) => Opens::Command(view),
+        }
+    }
+
+    /// The lines of `path` in `view`, matched to the end. Not known when the
+    /// output went to a spool, or when a cancel came while the command ran:
+    /// a later scan runs it again.
+    fn scan(
+        &self,
+        path: &Path,
+        view: crate::views::View,
+        matcher: &Matcher,
+        cancel: &Arc<AtomicBool>,
+    ) -> Progress {
+        let job = crate::views::Job {
+            steps: self.steps.clone(),
+            // Work for each file that no one asked for: logged at `Trace`.
+            prefetch: true,
+            // A new scan kills this one's command.
+            cancel: Some(Arc::clone(cancel)),
+            ..crate::views::Job::whole(path, &self.table, &self.spooling, self.index_bytes)
+        };
+        crate::views::scan_lines(&job, view, self.cache.as_deref())
+            .map_or_else(Progress::not_run, |lines| scan_all(lines.iter(), matcher))
     }
 }
 
@@ -282,9 +358,16 @@ fn scan_caught(
 /// an already-cancelled flag — it returns `progress` unchanged on its first
 /// check — so the file's (possibly untouched) result still reaches `tx`.
 ///
+/// A file that opens in a command view (#659) goes to a helper thread,
+/// which runs the command and matches its lines: a command spends its time
+/// in a child process, so the commands run side by side, while this thread
+/// reads the raw files. Helpers start only when a command view is met, up to
+/// [`view_helpers`]; when none can start, this thread runs the commands
+/// after the raw files.
+///
 /// The pass ends with a `Debug` record, and each file has its answer and
 /// its time at `Trace` (#491).
-fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
+fn worker(request: Request, tx: &Sender<Scanned>, cancel: &Arc<AtomicBool>) {
     let Request {
         cache_id,
         matcher,
@@ -294,68 +377,11 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
     } = request;
     let started = Instant::now();
     let total = files.len();
-    let mut sent = 0;
-    for FileToScan {
-        index,
-        path,
-        stamp: held,
-        progress,
-    } in files
-    {
-        let file_started = Instant::now();
-        let stamp = stamp(&path).ok();
-        // Resuming a file that changed since `progress` was read would add
-        // new bytes to old bitsets at an offset that may no longer be a line
-        // boundary. `refresh_scan` no longer stats to catch this (#156), so
-        // it is caught here, where the stat is already paid for. A file that
-        // only grew keeps what was read, and its new end is read (#358).
-        let progress = if stamp == held {
-            progress
-        } else if grew(held, stamp, &progress) {
-            Progress {
-                eof: false,
-                ..progress
-            }
-        } else {
-            Progress::default()
-        };
-        // `refuse_unreadable` first: a file replaced by a FIFO since the
-        // listing would block `File::open` for ever and hold this thread
-        // (#399).
-        let progress = if views
-            .as_ref()
-            .is_some_and(|views| views.opens_in_command(&path))
-        {
-            Progress {
-                in_view: true,
-                eof: true,
-                ..Progress::default()
-            }
-        } else {
-            match document::refuse_unreadable(&path).and_then(|()| File::open(&path)) {
-                Ok(file) => scan_file(file, &matcher, progress, cancel),
-                // Unreadable answers "no", complete: it will show nothing. Not
-                // retried until its stamp changes.
-                Err(err) => {
-                    log::warn!("{}: {err}", path.display());
-                    Progress {
-                        eof: true,
-                        ..progress
-                    }
-                }
-            }
-        };
-        log::trace!(
-            "{}: {} in {:.1?}",
-            path.display(),
-            match progress.answer(&matcher) {
-                _ if progress.in_view => "not read: it opens in a command view",
-                Some(true) => "yes",
-                Some(false) => "no",
-                None => "not known yet",
-            },
-            file_started.elapsed()
-        );
+    let sent = std::sync::atomic::AtomicUsize::new(0);
+    let stopped = AtomicBool::new(false);
+    // Send one answer; whether the walk goes on.
+    let send = |index, path: PathBuf, stamp, progress: Progress, file_started: Instant| {
+        log_file(&path, &progress, &matcher, file_started);
         let delivered = tx.send(Scanned {
             cache_id,
             index,
@@ -363,11 +389,99 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
             stamp,
             progress,
         });
-        sent += 1;
+        sent.fetch_add(1, Ordering::Relaxed);
         if delivered.is_err() || cancel.load(Ordering::Relaxed) {
-            break;
+            stopped.store(true, Ordering::Relaxed);
         }
-    }
+        !stopped.load(Ordering::Relaxed)
+    };
+    let (jobs, queue) =
+        std::sync::mpsc::channel::<(usize, PathBuf, Option<Stamp>, crate::views::View)>();
+    let queue = Mutex::new(queue);
+    // One helper: commands from the queue until it is empty and closed, or
+    // the walk stops.
+    let help = |views: &Views| {
+        while !stopped.load(Ordering::Relaxed) {
+            let next = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
+            let Ok((index, path, stamp, view)) = next else {
+                break;
+            };
+            let file_started = Instant::now();
+            // A cancel before the command starts: no child to kill.
+            if cancel.load(Ordering::Relaxed) {
+                send(index, path, stamp, Progress::default(), file_started);
+                break;
+            }
+            let guarded =
+                std::panic::AssertUnwindSafe(|| views.scan(&path, view, &matcher, cancel));
+            let progress = std::panic::catch_unwind(guarded).unwrap_or_else(|_| {
+                log::warn!("a file's view scan panicked; it is reported as read to the end");
+                Progress {
+                    eof: true,
+                    ..Progress::default()
+                }
+            });
+            // A cancel while the command ran: what it gave is not complete.
+            // This check, not the view's, decides what a cancelled file
+            // reports.
+            let progress = if cancel.load(Ordering::Relaxed) {
+                Progress::default()
+            } else {
+                progress
+            };
+            send(index, path, stamp, progress, file_started);
+        }
+    };
+    std::thread::scope(|scope| {
+        // Each command file starts one more helper, up to `max`.
+        let (max, mut helpers) = (view_helpers(), 0);
+        for FileToScan {
+            index,
+            path,
+            stamp: held,
+            progress,
+        } in files
+        {
+            let file_started = Instant::now();
+            let stamp = stamp(&path).ok();
+            let opens = views
+                .as_ref()
+                .map_or(Opens::Raw, |views| views.opens(&path));
+            if let (Opens::Command(view), Some(views)) = (opens, &views) {
+                if helpers < max {
+                    let spawned = std::thread::Builder::new()
+                        .name("recon-scan-view".to_string())
+                        .spawn_scoped(scope, || help(views));
+                    match spawned {
+                        Ok(_) => helpers += 1,
+                        // Not tried again: a refusal says the OS has no more.
+                        Err(err) => {
+                            log::warn!("cannot start a scan helper: {err}");
+                            helpers = max;
+                        }
+                    }
+                }
+                // The receiver is on this frame, so the send cannot fail.
+                let _ = jobs.send((index, path, stamp, view));
+                continue;
+            }
+            let progress = if opens == Opens::NotRun {
+                Progress::not_run()
+            } else {
+                scan_raw(&path, held, stamp, progress, &matcher, cancel)
+            };
+            if !send(index, path, stamp, progress, file_started) {
+                break;
+            }
+        }
+        drop(jobs);
+        // The commands that are left, with the helpers, or alone when no
+        // helper could start.
+        if let Some(views) = &views {
+            help(views);
+        }
+    });
+    let sent = sent.into_inner();
     let took = started.elapsed();
     if sent == total {
         log::debug!(
@@ -379,6 +493,70 @@ fn worker(request: Request, tx: &Sender<Scanned>, cancel: &AtomicBool) {
             "scan pass stopped in {}: {sent} of {total} files in {took:.1?}",
             dir.display()
         );
+    }
+}
+
+/// How many helper threads a scan may run command views on (#659): as many
+/// as the view pool has workers. A command waits on a child process, so the
+/// helpers cost little of this process's time.
+fn view_helpers() -> usize {
+    crate::views::pool::workers()
+}
+
+/// One file's answer and its time, at `Trace` (#491).
+fn log_file(path: &Path, progress: &Progress, matcher: &Matcher, started: Instant) {
+    log::trace!(
+        "{}: {} in {:.1?}",
+        path.display(),
+        match progress.answer(matcher) {
+            _ if progress.in_view => "not known: its command view does not run for a scan",
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "not known yet",
+        },
+        started.elapsed()
+    );
+}
+
+/// Read the raw bytes of `path` from where `progress` stopped, under the
+/// stamp `held` it was read at and `stamp` it has now.
+fn scan_raw(
+    path: &Path,
+    held: Option<Stamp>,
+    stamp: Option<Stamp>,
+    progress: Progress,
+    matcher: &Matcher,
+    cancel: &AtomicBool,
+) -> Progress {
+    // Resuming a file that changed since `progress` was read would add
+    // new bytes to old bitsets at an offset that may no longer be a line
+    // boundary. `refresh_scan` no longer stats to catch this (#156), so
+    // it is caught here, where the stat is already paid for. A file that
+    // only grew keeps what was read, and its new end is read (#358).
+    let progress = if stamp == held {
+        progress
+    } else if grew(held, stamp, &progress) {
+        Progress {
+            eof: false,
+            ..progress
+        }
+    } else {
+        Progress::default()
+    };
+    // `refuse_unreadable` first: a file replaced by a FIFO since the
+    // listing would block `File::open` for ever and hold this thread
+    // (#399).
+    match document::refuse_unreadable(path).and_then(|()| File::open(path)) {
+        Ok(file) => scan_file(file, matcher, progress, cancel),
+        // Unreadable answers "no", complete: it will show nothing. Not
+        // retried until its stamp changes.
+        Err(err) => {
+            log::warn!("{}: {err}", path.display());
+            Progress {
+                eof: true,
+                ..progress
+            }
+        }
     }
 }
 
@@ -810,8 +988,8 @@ mod tests {
         set.matcher().expect("something selects")
     }
 
-    fn never() -> AtomicBool {
-        AtomicBool::new(false)
+    fn never() -> Arc<AtomicBool> {
+        Arc::new(AtomicBool::new(false))
     }
 
     #[test]
@@ -1207,54 +1385,146 @@ mod tests {
         rx.recv().expect("one result")
     }
 
-    /// A file that opens in a command view is not read (ADR 0006): its raw
-    /// bytes are not the lines the filters run on. Its answer is `in_view`,
-    /// never a "no" from bytes the user does not see. A file of no command
-    /// row is read as before.
-    #[test]
-    fn a_file_that_opens_in_a_command_view_is_not_read() {
+    /// The views of `rows`, each a glob and its one command, as the file
+    /// view has them with no `-` step taken.
+    fn views_of(rows: &[(&str, crate::views::command::Command)]) -> Views {
         use crate::views::FileType;
-        use crate::views::command::{Command, Commands};
-        use crate::views::cycle::{Steps, Table};
-        let dir = crate::fixtures::fixture_dir("scan_in_view");
-        let (ips, log) = (dir.join("a.ips"), dir.join("b.log"));
-        std::fs::write(&ips, "alpha\n").expect("write");
-        std::fs::write(&log, "alpha\n").expect("write");
-        let (table, _) = Table::build(
-            &[FileType::with_view_names("*.ips", &["dump"])],
-            &Commands::of([("dump", Command::of(&["cat"]))]),
+        use crate::views::command::Commands;
+        use crate::views::cycle::Table;
+        const NAMES: [&str; 4] = ["view0", "view1", "view2", "view3"];
+        let types: Vec<FileType> = rows
+            .iter()
+            .zip(NAMES)
+            .map(|((glob, _), name)| FileType::with_view_names(glob, &[name]))
+            .collect();
+        let commands = Commands::of(
+            rows.iter()
+                .zip(NAMES)
+                .map(|((_, command), name)| (name, command.clone())),
         );
-        let steps = Steps::new(&table);
-        let views = Views {
-            table: Arc::new(table),
-            steps,
-        };
+        let (table, _) = Table::build(&types, &commands);
+        Views::new(Arc::new(table))
+    }
+
+    /// Run one scan in the caller, and give each file's progress by its
+    /// explorer row: commands run on more than one thread, so the answers
+    /// can come in any order.
+    fn scan_by_index(
+        matcher: &Matcher,
+        paths: &[&Path],
+        views: Views,
+    ) -> std::collections::BTreeMap<usize, Progress> {
         let (tx, rx) = std::sync::mpsc::channel();
-        let file = |index, path: &Path| FileToScan {
-            index,
-            path: path.to_path_buf(),
-            stamp: None,
-            progress: Progress::default(),
-        };
+        let files = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| FileToScan {
+                index,
+                path: path.to_path_buf(),
+                stamp: None,
+                progress: Progress::default(),
+            })
+            .collect();
         worker(
             Request {
                 cache_id: 1,
-                matcher: matcher(&["alpha"], &[]),
-                files: vec![file(0, &ips), file(1, &log)],
-                dir: dir.clone(),
+                matcher: matcher.clone(),
+                files,
+                dir: PathBuf::from("."),
                 views: Some(views),
             },
             &tx,
             &never(),
         );
-        let m = matcher(&["alpha"], &[]);
-        let ips = rx.recv().expect("ips result");
-        assert!(ips.progress.in_view, "a command-view file was read");
-        assert_eq!(ips.progress.seen, Vec::<crate::filter::Bits>::new());
-        assert_eq!(ips.progress.answer(&m), None, "the scan claims an answer");
-        let log = rx.recv().expect("log result");
-        assert!(!log.progress.in_view);
-        assert_eq!(log.progress.answer(&m), Some(true));
+        drop(tx);
+        rx.iter()
+            .map(|scanned| (scanned.index, scanned.progress))
+            .collect()
+    }
+
+    /// A file that opens in a command view is matched on the lines of the
+    /// view, not its raw bytes (ADR 0006, #659). A command that must not
+    /// run for a scan leaves its file not known. A command that fails
+    /// shows raw in the view, so the scan matches the raw text. A file of
+    /// no command row is read as before.
+    #[test]
+    fn a_command_view_file_is_matched_on_the_lines_of_its_view() {
+        use crate::views::command::Command;
+        let dir = crate::fixtures::fixture_dir("scan_in_view");
+        let paths = ["a.view", "b.later", "c.fails", "d.log"].map(|name| dir.join(name));
+        for path in &paths {
+            std::fs::write(path, "alpha\n").expect("write");
+        }
+        let views = views_of(&[
+            (
+                "*.view",
+                Command::of(&["sh", "-c", "echo VIEWED", "sh", "{file}"]),
+            ),
+            (
+                "*.later",
+                Command::of(&["sh", "-c", "echo VIEWED", "sh", "{file}"]).with_prefetch(false),
+            ),
+            (
+                "*.fails",
+                Command::of(&["sh", "-c", "exit 3", "sh", "{file}"]),
+            ),
+        ]);
+        let refs: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
+        let viewed = matcher(&["VIEWED"], &[]);
+        let raw = matcher(&["alpha"], &[]);
+
+        let got = scan_by_index(&viewed, &refs, views.clone());
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(
+            got[&0].answer(&viewed),
+            Some(true),
+            "view lines not matched"
+        );
+        assert!(!got[&0].in_view);
+        assert!(got[&1].in_view, "a prefetch = false command ran");
+        assert_eq!(got[&1].answer(&viewed), None);
+        assert_eq!(got[&2].answer(&viewed), Some(false));
+        assert_eq!(got[&3].answer(&viewed), Some(false));
+
+        let got = scan_by_index(&raw, &refs, views);
+        assert_eq!(got[&0].answer(&raw), Some(false), "raw bytes matched");
+        assert_eq!(got[&2].answer(&raw), Some(true), "no raw fall back");
+        assert_eq!(got[&3].answer(&raw), Some(true));
+    }
+
+    /// The scan keeps the view it ran in the cache it shares with the view
+    /// pool (#659): the file then opens with no second run of its command.
+    #[test]
+    fn a_view_the_scan_ran_opens_from_the_cache() {
+        use crate::views::command::Command;
+        let dir = crate::fixtures::fixture_dir("scan_view_cache");
+        let file = dir.join("a.view");
+        std::fs::write(&file, "alpha\n").expect("write");
+        let script = r#"echo run >> "$1.count"; echo VIEWED"#;
+        let mut views = views_of(&[("*.view", Command::of(&["sh", "-c", script, "sh", "{file}"]))]);
+        let cache = Arc::new(crate::views::cache::Cache::default());
+        views.cache = Some(Arc::clone(&cache));
+        let viewed = matcher(&["VIEWED"], &[]);
+
+        let got = scan_by_index(&viewed, &[&file], views.clone());
+        assert_eq!(got[&0].answer(&viewed), Some(true));
+
+        let job = crate::views::Job {
+            path: file.clone(),
+            extent: crate::views::Extent::Preview,
+            table: Arc::clone(&views.table),
+            steps: views.steps.clone(),
+            px: 0,
+            prefetch: false,
+            icons: crate::filetype::Icons::Off,
+            index_bytes: views.index_bytes,
+            spooling: views.spooling.clone(),
+            cancel: None,
+        };
+        let done = crate::views::run(&job, Some(&cache));
+        assert_eq!(done.contents.lines.get(0).as_deref(), Some("VIEWED"));
+        let runs = std::fs::read_to_string(dir.join("a.view.count")).expect("count");
+        assert_eq!(runs.lines().count(), 1, "the command ran again");
     }
 
     /// `scan_all` reads every line, past the first that marks the file, so

@@ -38,8 +38,15 @@ filters see.
   and hide mode keeps it in the list. The file on screen gets its mark
   from the lines of its view, so hide mode does not remove the file that
   the user reads. Other command-view files have no mark until they open.
-  To scan through the view is still the full solution, and it still needs
-  its own design. `--emit files` still reads raw.
+
+  **Solved (2026-11-29, #659).** The scan runs a file's command view and
+  matches its lines, on helper threads, so the commands run side by side.
+  The lines go into the view cache, so the file then opens with no second
+  run. A new scan kills a command that is still running. A command that
+  fails gives raw lines in the view, so the scan matches the raw text too.
+  A command with `prefetch = false` or `spool = true`, or one that makes a
+  picture, does not run for a scan: such a file is still not known until
+  it opens. `--emit files` matches the same view as `--emit lines`.
 - **Batch mode filters the view too (#651).** For the same rule, batch
   `--emit lines` filters the first view with lines in the cycle of the
   user's own `[[filetype]]` row. A file that no user row names reads raw,
@@ -48,7 +55,7 @@ filters see.
   skips its file, with exit status 2: batch mode does not fall back to raw,
   because raw lines are not what the user asked for, and in a batch run
   they cannot see the change and fix it in the same run. The TUI still
-  falls back, and says so. `--emit files` and the scanner still read raw.
+  falls back, and says so. `--emit files` reads the same view (#659).
 
 ## Considered options
 

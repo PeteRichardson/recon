@@ -1583,7 +1583,6 @@ impl Config {
         let raw_run = match self.emit {
             _ if self.follow => "--follow",
             _ if self.path_is_stdin() => "- as PATH",
-            Some(crate::emit::Emit::Files) => "--emit files",
             Some(crate::emit::Emit::Cwd) => "--emit cwd",
             _ => return Ok(Some(view)),
         };
@@ -2201,6 +2200,11 @@ mod tests {
         };
 
         assert_eq!(choice(&["a.log"], true), Ok(None));
+        // `--emit files` matches each file on its view (#659).
+        assert_eq!(
+            choice(&["--view", "cmd", "--emit", "files", "a.log"], true),
+            Ok(table.view_named("cmd"))
+        );
         assert_eq!(choice(&["--raw", "a.log"], true), Ok(Some(View::Raw)));
         assert_eq!(
             choice(&["--view", "cmd", "a.log"], true),
@@ -2223,10 +2227,6 @@ mod tests {
         for (args, flag) in [
             (&["--view", "cmd", "-f", "a.log"][..], "--follow"),
             (&["--view", "cmd", "-"][..], "- as PATH"),
-            (
-                &["--view", "cmd", "--emit", "files", "a.log"][..],
-                "--emit files",
-            ),
             (
                 &["--view", "cmd", "--emit", "cwd", "a.log"][..],
                 "--emit cwd",

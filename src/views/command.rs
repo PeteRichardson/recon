@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -103,6 +103,13 @@ impl Commands {
 }
 
 impl Command {
+    /// Whether the command may run for a file that no one asked to see: a
+    /// prefetch or a scan. Not with `prefetch = false`, and not with
+    /// `spool = true`, whose output is for the file on screen (#573).
+    pub(crate) const fn runs_unasked(&self) -> bool {
+        self.prefetch && !self.spool
+    }
+
     /// Whether the output is an image, for the image view (#458).
     pub(crate) fn is_image(&self) -> bool {
         self.output
@@ -256,6 +263,9 @@ pub(crate) const MAX_OUTPUT: u64 = crate::views::read::MAX_PREVIEW_BYTES;
 /// The most stderr kept: only its first line is shown.
 const MAX_STDERR: u64 = 64 << 10;
 
+/// The reason a cancelled command gives.
+const CANCELLED: &str = "cancelled";
+
 /// How often a running command is checked for its exit. A poll, because
 /// only the thread that holds the `Child` can kill it at the timeout.
 const POLL: Duration = Duration::from_millis(5);
@@ -304,7 +314,8 @@ struct Head {
 /// read again as an index from `index_bytes` (#51).
 ///
 /// From the spool on, `timeout` is the most time with no output, not the
-/// most time the command runs.
+/// most time the command runs. A `cancel` before then kills the command
+/// (#659): the explorer's scan sets it when a new scan replaces its own.
 ///
 /// Each run is in the log (#490): the argv, how long it ran and its exit
 /// status at `Debug`, and at `Warn` when it could not start, was killed at
@@ -314,13 +325,15 @@ struct Head {
 ///
 /// Why the view failed, for the status line: the program could not start,
 /// it ran past its timeout, it exited with an error (the first line of its
-/// stderr), it wrote nothing to `{out}`, or the spool could not be made.
+/// stderr), it wrote nothing to `{out}`, the spool could not be made, or
+/// it was cancelled.
 pub(crate) fn run(
     command: &Command,
     file: &Path,
     px: u32,
     spooling: &Spooling,
     index_bytes: u64,
+    cancel: &AtomicBool,
 ) -> Result<Output, String> {
     let uses = |placeholder: &str| command.argv.iter().any(|arg| arg.contains(placeholder));
     let (to_stdin, to_out) = (!uses("{file}"), uses("{out}"));
@@ -421,6 +434,14 @@ pub(crate) fn run(
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
+            Ok(None) if cancel.load(Ordering::Relaxed) => {
+                kill(&mut child);
+                log::debug!(
+                    "command view {argv:?}: killed after {:?}, cancelled",
+                    started.elapsed()
+                );
+                return Err(CANCELLED.to_string());
+            }
             Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
             // Past the deadline, or the wait itself failed.
             _ => {
@@ -588,6 +609,7 @@ mod tests {
             px,
             &Spooling::default(),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         )
     }
 
@@ -677,6 +699,46 @@ mod tests {
         );
     }
 
+    /// A cancel kills a running command at once (#659): a scan that the user
+    /// made old by a filter change does not wait for its command's timeout.
+    /// The kill reaches the process group, so the `sleep` that `sh` started
+    /// stops too.
+    #[test]
+    fn a_cancel_kills_a_running_command() {
+        let dir = crate::fixtures::fixture_dir("command_cancel");
+        let pid = dir.join("pid");
+        let script = format!("echo $$ > '{}'; sleep 30; echo done", pid.display());
+        let slow = command(&["sh", "-c", &script, "sh", "{file}"]);
+        let file = fixture_file("command_cancel.txt", b"x\n");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
+        let pid_file = pid.clone();
+        thread::spawn(move || {
+            while !pid_file.exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            flag.store(true, Ordering::Relaxed);
+        });
+        let started = Instant::now();
+        let err = super::run(
+            &slow,
+            &file,
+            0,
+            &Spooling::default(),
+            crate::document::INDEX_BYTES,
+            &cancel,
+        )
+        .expect_err("a cancel");
+        assert_eq!(err, CANCELLED);
+        assert!(started.elapsed() < Duration::from_secs(3), "it ran on");
+        let pid = std::fs::read_to_string(&pid).expect("pid");
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .status()
+            .expect("kill -0");
+        assert!(!alive.success(), "the command is still running");
+    }
+
     /// A spool threshold of `bytes`, in a directory of the test's own.
     fn spooling(name: &str, bytes: u64) -> Spooling {
         Spooling {
@@ -714,6 +776,7 @@ mod tests {
             0,
             &spooling("command_spool", 5),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let (spool, lines) = spooled(output);
         assert_eq!(lines, ["one", "two", "three"]);
@@ -734,6 +797,7 @@ mod tests {
             0,
             &spooling("command_spool_quiet", 1),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let (spool, lines) = spooled(output);
         assert_eq!(lines, ["1", "2", "3", "4", "5", "6"]);
@@ -754,6 +818,7 @@ mod tests {
             0,
             &spooling("command_spool_stop", 1),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let Ok(Output::Spooled(spool)) = &output else {
             panic!("not spooled: {output:?}");
@@ -780,6 +845,7 @@ mod tests {
             0,
             &spooling("command_spool_fail", 1),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let (spool, lines) = spooled(output);
         assert_eq!(lines, ["out"]);
@@ -805,6 +871,7 @@ mod tests {
                 ..spooling("command_spool_drop_unused", 1)
             },
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let Ok(Output::Spooled(spool)) = output else {
             panic!("not spooled: {output:?}");
@@ -831,6 +898,7 @@ mod tests {
             0,
             &spooling("command_spool_true", MAX_OUTPUT),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         let (_, lines) = spooled(output);
         assert_eq!(lines, ["small"]);
@@ -847,6 +915,7 @@ mod tests {
             0,
             &spooling("command_spool_image", 4),
             crate::document::INDEX_BYTES,
+            &AtomicBool::new(false),
         );
         assert_eq!(text(output), "0123456789");
     }

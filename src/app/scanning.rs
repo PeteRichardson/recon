@@ -24,7 +24,7 @@ pub(super) struct ScanCache {
     key: Vec<String>,
     dir: std::path::PathBuf,
     /// The view steps the records were read under: a step to or from a
-    /// command view changes which files the scan reads.
+    /// command view changes which lines the scan matches.
     steps: Option<crate::views::cycle::Steps>,
     pub(super) records: std::collections::HashMap<std::path::PathBuf, scan::Record>,
 }
@@ -372,9 +372,10 @@ impl App<'_> {
     }
 
     /// Mark the file on screen from the lines of its view, when it shows
-    /// in a command view: the scan cannot read those lines (ADR 0006), so
-    /// without this the explorer could not say the file matches, and hide
-    /// mode would take the file the user is reading off the list.
+    /// in a command view: the scan does not read the file on screen, and it
+    /// does not run every command (a `prefetch = false` one, for example),
+    /// so without this hide mode could take the file the user is reading
+    /// off the list (ADR 0006).
     pub(super) fn mark_from_view(&mut self) {
         let Some(matcher) = self.filters.matcher() else {
             return;

@@ -2314,7 +2314,13 @@ runs the command again only when the file changes on disk.
 
 Filters and `/` run on the lines of the command's output: a filter on a key
 of pretty-printed JSON matches that one line, not the whole file. The
-explorer's marks still come from the file on disk.
+explorer's marks come from the same lines: when you add a filter, recon
+runs the command view of each file in the directory, several at a time,
+and keeps the output, so a file opens at once after its mark. If the
+command fails, the mark comes from the file on disk, as the view does. A
+command with `prefetch = false` or `spool = true`, or one that makes a
+picture, does not run for a mark: its file has no mark until you open it,
+and hide mode keeps it in the list.
 
 #### Large output
 
@@ -3149,9 +3155,9 @@ before. `--view NAME` reads every file in one view: a built-in view (`raw`,
 `--view raw` does, and with any other `--view` it is refused. An unknown
 name is refused before anything is read, and the error lists the views. So
 is a view with no lines (`--view image`), and a `--view` other than `raw`
-with `--follow`, `-` as `PATH`, `--emit files` or `--emit cwd`: those read
-the raw lines. `--emit files` still matches on the raw file, as the
-explorer's marks do.
+with `--follow`, `-` as `PATH` or `--emit cwd`: those read the raw lines.
+`--emit files` matches each file on the same view as `--emit lines`, as
+the explorer's marks do.
 
 A view that fails on a file skips the file:
 `recon: rexlog3 failed on app.log: <reason>` goes to stderr, no line of
