@@ -180,13 +180,7 @@ fn q_during_a_pass_emits_every_shown_line() {
     app.poll_filtering();
 
     key(&mut app, KeyCode::Char('q'));
-    let emit::Exit::Emit { lines, .. } = app.exit() else {
-        panic!("the session emitted no lines");
-    };
-    let lines: Vec<_> = lines
-        .into_iter()
-        .map(|line| String::from_utf8(line).expect("utf-8"))
-        .collect();
+    let (lines, _) = emitted(app.exit());
     assert_eq!(lines, ["hit 0", "hit 2", "hit 4", "hit 6", "hit 8"]);
 }
 

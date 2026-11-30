@@ -270,26 +270,6 @@ fn list_flag_disables_an_autoload_set_unless_set_names_it() {
 
 // ---- --emit lines --------------------------------------------------
 
-fn emitted(app: &mut App) -> (Vec<String>, String) {
-    match app.exit() {
-        emit::Exit::Emit { lines, summary, .. } => (
-            lines
-                .into_iter()
-                .map(|line| String::from_utf8(line).expect("utf-8 fixture"))
-                .collect(),
-            summary,
-        ),
-        emit::Exit::Spooled { mut spool, summary } => {
-            use std::io::{Read, Seek, SeekFrom};
-            let mut text = String::new();
-            spool.seek(SeekFrom::Start(0)).expect("seek the spool");
-            spool.read_to_string(&mut text).expect("utf-8 fixture");
-            (text.lines().map(ToString::to_string).collect(), summary)
-        }
-        other => panic!("the session emitted nothing: {other:?}"),
-    }
-}
-
 fn app_emitting_lines(name: &str, body: &str, line_numbers: bool) -> App<'static> {
     let file = fixture_path(name, body);
     let mut app = App::new(&Startup::from(Config {
@@ -308,7 +288,7 @@ fn lines_in_dim_mode_emits_every_visible_line_and_counts_the_matches() {
     app.add_filter("hit").expect("valid");
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert_eq!(lines, vec!["hit one", "plain", "hit two"]);
     let name = app.view.filename().display().to_string();
@@ -372,7 +352,7 @@ fn lines_of_a_large_file_are_read_to_its_end() {
 
     finish(&mut app);
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
     let last = crate::views::read::PREVIEW_LINES + 100;
     assert_eq!(lines, vec![format!("{last}\thit at the end")]);
     let name = app.view.filename().display().to_string();
@@ -390,7 +370,7 @@ fn lines_of_a_large_file_in_dim_mode_count_the_whole_file() {
     key(&mut app, KeyCode::Char('q'));
     finish(&mut app);
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
     let total = crate::views::read::PREVIEW_LINES + 100;
     assert_eq!(lines.len(), total);
     assert_eq!(lines.last().map(String::as_str), Some("hit at the end"));
@@ -430,7 +410,7 @@ fn the_dim_summary_names_the_hide_key_in_force() {
         rebind(&mut app, &[("global.toggle.hide", keys)]);
         key(&mut app, KeyCode::Char('q'));
 
-        let (_, summary) = emitted(&mut app);
+        let (_, summary) = emitted(app.exit());
 
         match hint {
             Some(hint) => assert!(summary.ends_with(hint), "{summary}"),
@@ -446,7 +426,7 @@ fn lines_in_hide_mode_emits_only_the_matches() {
     ctrl(&mut app, KeyCode::Char('h'));
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert_eq!(lines, vec!["hit one", "hit two"]);
     let name = app.view.filename().display().to_string();
@@ -465,7 +445,7 @@ fn line_numbers_are_source_numbers_with_a_tab() {
     ctrl(&mut app, KeyCode::Char('h'));
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, _) = emitted(&mut app);
+    let (lines, _) = emitted(app.exit());
 
     assert_eq!(lines, vec!["1\thit one", "3\thit two"]);
 }
@@ -475,7 +455,7 @@ fn lines_with_no_filter_still_counts_zero_matches() {
     let mut app = app_emitting_lines("emit_lines_nofilter", "a\nb\n", false);
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert_eq!(lines, vec!["a", "b"]);
     assert!(summary.contains("dim mode (0 match)"), "{summary}");
@@ -495,7 +475,7 @@ fn lines_over_a_directory_listing_emits_nothing_and_says_so() {
     key(&mut app, KeyCode::Char('g'));
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert!(lines.is_empty(), "{lines:?}");
     assert_eq!(
@@ -514,7 +494,7 @@ fn lines_over_an_unreadable_file_emits_nothing_and_says_so() {
     }));
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert!(lines.is_empty(), "{lines:?}");
     assert_eq!(
@@ -560,7 +540,7 @@ fn files_in_dim_mode_waits_for_the_scan_and_emits_the_counts() {
     assert!(app.poll_finish());
     assert_eq!(app.state, AppState::Quit { emit: true });
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     let dir = app.explorer.dir().display().to_string();
     assert_eq!(
@@ -592,7 +572,7 @@ fn files_in_hide_mode_never_emits_an_unscanned_file() {
     mark(&mut app, &tx, 2, true);
     app.poll_finish();
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     let dir = app.explorer.dir().display().to_string();
     assert_eq!(lines, vec![format!("{dir}/a.log"), format!("{dir}/c.log")]);
@@ -636,7 +616,7 @@ fn files_omits_the_unscanned_count_once_the_scan_is_complete() {
     mark(&mut app, &tx, 2, true);
     key(&mut app, KeyCode::Char('q'));
 
-    let (_, summary) = emitted(&mut app);
+    let (_, summary) = emitted(app.exit());
 
     let dir = app.explorer.dir().display().to_string();
     assert_eq!(
@@ -654,7 +634,7 @@ fn files_in_hide_mode_emits_only_the_matches() {
     ctrl(&mut app, KeyCode::Char('h'));
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     let dir = app.explorer.dir().display().to_string();
     assert_eq!(lines, vec![format!("{dir}/a.log"), format!("{dir}/c.log")]);
@@ -670,7 +650,7 @@ fn files_with_no_filter_says_so_instead_of_counting() {
     app.emit = Some(emit::Emit::Files);
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     assert_eq!(lines.len(), 2);
     let dir = app.explorer.dir().display().to_string();
@@ -691,7 +671,7 @@ fn files_with_only_an_excluding_filter_says_no_filter_rather_than_unscanned() {
     app.refresh_scan(false);
     key(&mut app, KeyCode::Char('q'));
 
-    let (_, summary) = emitted(&mut app);
+    let (_, summary) = emitted(app.exit());
 
     assert!(
         summary.ends_with(", no filter"),
@@ -739,87 +719,12 @@ fn cwd_emits_the_explorer_s_directory() {
     app.emit = Some(emit::Emit::Cwd);
     key(&mut app, KeyCode::Char('q'));
 
-    let (lines, summary) = emitted(&mut app);
+    let (lines, summary) = emitted(app.exit());
 
     let dir = app.explorer.dir().display().to_string();
     assert_eq!(lines, vec![dir.clone()]);
     assert_eq!(summary, format!("recon: emitted {dir}"));
     assert!(app.explorer.dir().is_absolute());
-}
-
-#[test]
-fn esc_closes_the_picker_without_changing_a_flag() {
-    let mut app = app_with_profiles("picker_esc");
-    key(&mut app, KeyCode::Char('f'));
-    app.filters_pane.select(0);
-    key(&mut app, KeyCode::Char('a'));
-    key(&mut app, KeyCode::Char('j'));
-    key(&mut app, KeyCode::Esc);
-    assert!(app.picker.is_none());
-    assert_eq!(flags_of(&app, 1), vec![true, false]);
-}
-
-/// A key that names no `Scope::Picker` action is swallowed right there
-/// (task 7, Ruling 30): it must not fall through to `Scope::Global` the
-/// way a pane scope's unresolved key does. Getting this wrong is silent
-/// and severe — `q` would quit the program from inside the picker — and
-/// nothing else in the suite presses an unbound key against an open
-/// picker and checks the app is still running.
-#[test]
-fn an_unbound_key_is_swallowed_by_an_open_picker_rather_than_quitting() {
-    let mut app = app_with_profiles("picker_swallow");
-    key(&mut app, KeyCode::Char('f'));
-    app.filters_pane.select(0);
-    key(&mut app, KeyCode::Char('a'));
-    assert!(app.picker.is_some());
-
-    key(&mut app, KeyCode::Char('q'));
-
-    assert!(app.picker.is_some(), "q closed the picker");
-    assert_eq!(
-        app.state,
-        AppState::Running,
-        "q quit from inside the picker"
-    );
-}
-
-/// A modified key must not act as the bare key: `Ctrl-j` moving the
-/// selection (rather than `Ctrl-j` resolving to nothing, like every
-/// other pane since #120) was the exact bug #193 fixed. `resolve` is
-/// what enforces this now, not a guard inside the picker itself.
-#[test]
-fn a_modified_key_does_not_move_the_picker_selection() {
-    let mut app = app_with_profiles("picker_modified_key");
-    key(&mut app, KeyCode::Char('f'));
-    app.filters_pane.select(0);
-    key(&mut app, KeyCode::Char('a'));
-    let selected_before = app.picker.as_ref().unwrap().selected();
-
-    ctrl(&mut app, KeyCode::Char('j'));
-
-    assert_eq!(
-        app.picker.as_ref().unwrap().selected(),
-        selected_before,
-        "Ctrl-j moved the selection"
-    );
-}
-
-/// The picker is drawn over the panes.
-#[test]
-fn the_open_picker_is_visible() {
-    let mut app = app_with_profiles("picker_draw");
-    key(&mut app, KeyCode::Char('f'));
-    app.filters_pane.select(0);
-    key(&mut app, KeyCode::Char('a'));
-    let area = Rect::new(0, 0, 80, 20);
-    let mut buf = Buffer::empty(area);
-    app.render(area, &mut buf);
-    let screen: String = (0..20)
-        .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(screen.contains("Profiles"), "{screen}");
-    assert!(screen.contains("only-beta"), "{screen}");
 }
 
 // ---- Ctrl-c and SIGTERM (#382) --------------------------------------

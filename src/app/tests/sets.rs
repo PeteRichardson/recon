@@ -588,6 +588,75 @@ fn a_on_a_set_with_nothing_to_pick_says_so() {
     assert_eq!(message.text, "no profiles or named filters in this set");
 }
 
+#[test]
+fn esc_closes_the_picker_without_changing_a_flag() {
+    let mut app = app_with_profiles("picker_esc");
+    key(&mut app, KeyCode::Char('f'));
+    app.filters_pane.select(0);
+    key(&mut app, KeyCode::Char('a'));
+    key(&mut app, KeyCode::Char('j'));
+    key(&mut app, KeyCode::Esc);
+    assert!(app.picker.is_none());
+    assert_eq!(flags_of(&app, 1), vec![true, false]);
+}
+
+/// A key that names no `Scope::Picker` action is swallowed right there
+/// (task 7, Ruling 30): it must not fall through to `Scope::Global` the
+/// way a pane scope's unresolved key does. Getting this wrong is silent
+/// and severe — `q` would quit the program from inside the picker — and
+/// nothing else in the suite presses an unbound key against an open
+/// picker and checks the app is still running.
+#[test]
+fn an_unbound_key_is_swallowed_by_an_open_picker_rather_than_quitting() {
+    let mut app = app_with_profiles("picker_swallow");
+    key(&mut app, KeyCode::Char('f'));
+    app.filters_pane.select(0);
+    key(&mut app, KeyCode::Char('a'));
+    assert!(app.picker.is_some());
+
+    key(&mut app, KeyCode::Char('q'));
+
+    assert!(app.picker.is_some(), "q closed the picker");
+    assert_eq!(
+        app.state,
+        AppState::Running,
+        "q quit from inside the picker"
+    );
+}
+
+/// A modified key must not act as the bare key: `Ctrl-j` moving the
+/// selection (rather than `Ctrl-j` resolving to nothing, like every
+/// other pane since #120) was the exact bug #193 fixed. `resolve` is
+/// what enforces this now, not a guard inside the picker itself.
+#[test]
+fn a_modified_key_does_not_move_the_picker_selection() {
+    let mut app = app_with_profiles("picker_modified_key");
+    key(&mut app, KeyCode::Char('f'));
+    app.filters_pane.select(0);
+    key(&mut app, KeyCode::Char('a'));
+    let selected_before = app.picker.as_ref().unwrap().selected();
+
+    ctrl(&mut app, KeyCode::Char('j'));
+
+    assert_eq!(
+        app.picker.as_ref().unwrap().selected(),
+        selected_before,
+        "Ctrl-j moved the selection"
+    );
+}
+
+/// The picker is drawn over the panes.
+#[test]
+fn the_open_picker_is_visible() {
+    let mut app = app_with_profiles("picker_draw");
+    key(&mut app, KeyCode::Char('f'));
+    app.filters_pane.select(0);
+    key(&mut app, KeyCode::Char('a'));
+    let screen = rendered_in(&mut app, Rect::new(0, 0, 80, 20));
+    assert!(screen.contains("Profiles"), "{screen}");
+    assert!(screen.contains("only-beta"), "{screen}");
+}
+
 // ---- the two-level pane (#129) -------------------------------------------
 
 fn app_with_two_sets(fixture: &str) -> App<'static> {
