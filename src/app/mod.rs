@@ -427,10 +427,10 @@ impl App<'_> {
         // matched, so the changed-on-disk badge never fired for a file
         // opened from the command line, and the title changed from
         // `app.log` to the full path after the first navigation (#157).
-        let argument =
-            crate::path::lexical_absolute(std::path::Path::new(config.path_or_current_dir()));
+        let typed = std::path::Path::new(config.path_or_current_dir());
+        let argument = crate::path::lexical_absolute(typed);
         let argument = argument.as_path();
-        let mut explorer = Explorer::new(config.path_or_current_dir().to_string());
+        let mut explorer = Explorer::new(typed);
         explorer.set_background(config.background());
         explorer.set_icons(startup.icons);
         let mut view = FileView::default();

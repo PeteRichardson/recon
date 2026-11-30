@@ -13,6 +13,7 @@ use ratatui::layout::{Margin, Position, Rect};
 use super::App;
 use super::layout::DOUBLE_CLICK;
 use super::prompt::{PromptKind, SearchPrompt};
+use crate::widgets::fileview::Pos;
 use crate::widgets::{Focus, filterlist};
 
 impl App<'_> {
@@ -212,7 +213,7 @@ impl App<'_> {
         if !self.view.is_text() {
             return;
         }
-        let Some((row, col)) = self.view.position_at(line, column) else {
+        let Some(Pos { row, col }) = self.view.position_at(line, column) else {
             return;
         };
         self.promote_truncated_preview();
@@ -251,7 +252,7 @@ impl App<'_> {
         }
         let row = mouse.row.clamp(inner.y, inner.bottom() - 1) - inner.y;
         let column = mouse.column.clamp(inner.x, inner.right() - 1) - inner.x;
-        let Some((row, col)) = self.view.position_at(row, column) else {
+        let Some(Pos { row, col }) = self.view.position_at(row, column) else {
             return;
         };
         self.view.set_cursor(row, col);
