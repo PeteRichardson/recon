@@ -45,7 +45,7 @@ mod startup_report;
 #[cfg(test)]
 mod stamp;
 pub mod stdin;
-pub mod syntax;
+mod syntax;
 pub mod terminal_name;
 mod toml_fmt;
 pub mod views;

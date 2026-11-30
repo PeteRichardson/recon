@@ -45,7 +45,7 @@ use two_face::theme::LazyThemeSet;
 /// The theme used when neither the CLI, the environment nor `config.toml`
 /// names one. See the module docs for why it is the terminal-palette theme
 /// rather than a truecolor one.
-pub const DEFAULT_THEME: &str = "ansi";
+pub(crate) const DEFAULT_THEME: &str = "ansi";
 
 /// The spellings that turn colouring off, compared case-insensitively.
 const OFF_SPELLINGS: [&str; 2] = ["none", "off"];
@@ -102,7 +102,7 @@ fn bundled() -> &'static LazyThemeSet {
 
 /// Every bundled theme name, for `--theme` and the error message that lists
 /// them.
-pub fn bundled_names() -> impl Iterator<Item = &'static str> {
+pub(crate) fn bundled_names() -> impl Iterator<Item = &'static str> {
     bundled().theme_names()
 }
 
@@ -243,10 +243,10 @@ impl FromStr for Theme {
 /// against — syntect returns `&str` slices, so no column conversion is
 /// needed in either direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
-    pub style: Style,
+pub(crate) struct Span {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) style: Style,
 }
 
 /// A syntect colour as a ratatui one, decoding bat's terminal-palette
@@ -379,7 +379,7 @@ fn detect_mime(mime: &str) -> Option<&'static SyntaxReference> {
 /// [`Highlighter::for_file`] when a file is loaded or previewed; the view asks
 /// [`Highlighter::ensure`] for each row it is about to draw and reads the
 /// result back with [`Highlighter::spans`].
-pub struct Highlighter {
+pub(crate) struct Highlighter {
     theme: &'static SynTheme,
     syntax: &'static SyntaxReference,
     state: HighlightLines<'static>,
@@ -408,7 +408,7 @@ impl Highlighter {
     /// file. Costs nothing beyond the grammar lookup: no line is parsed
     /// until [`ensure`](Self::ensure) asks for it.
     #[must_use]
-    pub fn for_file(theme: Theme, path: &Path, lines: &Lines) -> Option<Self> {
+    pub(crate) fn for_file(theme: Theme, path: &Path, lines: &Lines) -> Option<Self> {
         let Theme::On(theme) = theme else {
             return None;
         };
@@ -419,7 +419,7 @@ impl Highlighter {
     /// A highlighter for `lines` of MIME type `mime`: a command's output
     /// (#457). `None` as `for_file` gives it, and for plain text.
     #[must_use]
-    pub fn for_mime(theme: Theme, mime: &str, lines: &Lines) -> Option<Self> {
+    pub(crate) fn for_mime(theme: Theme, mime: &str, lines: &Lines) -> Option<Self> {
         let Theme::On(theme) = theme else {
             return None;
         };
@@ -441,7 +441,7 @@ impl Highlighter {
     /// Make room for lines a followed file grew by (#493): `lines` lines in
     /// all, with every line from `from` on not coloured yet. The colour
     /// already made for the lines before `from` stays.
-    pub fn extend(&mut self, lines: usize, from: usize) {
+    pub(crate) fn extend(&mut self, lines: usize, from: usize) {
         self.spans.truncate(from);
         self.spans.resize(lines, None);
         // The parser's state is past a line that changed: the next row
@@ -452,8 +452,8 @@ impl Highlighter {
     }
 
     /// The grammar's own name — `Rust`, `JSON`, `Bourne Again Shell (bash)`.
-    #[must_use]
-    pub fn syntax_name(&self) -> &str {
+    #[cfg(test)]
+    pub(crate) fn syntax_name(&self) -> &str {
         &self.syntax.name
     }
 
@@ -466,7 +466,7 @@ impl Highlighter {
     /// the module docs. The budget is what keeps a frame's worth of scattered
     /// rows from stalling the app: a row that would overspend is left plain
     /// this time and asked for again on the next frame.
-    pub fn ensure(&mut self, lines: &Lines, row: usize, budget: &mut usize) -> bool {
+    pub(crate) fn ensure(&mut self, lines: &Lines, row: usize, budget: &mut usize) -> bool {
         debug_assert_eq!(
             lines.len(),
             self.spans.len(),
@@ -515,7 +515,7 @@ impl Highlighter {
     /// [`ensure`](Self::ensure) has reached it, and empty for a line that
     /// needs no colour.
     #[must_use]
-    pub fn spans(&self, row: usize) -> &[Span] {
+    pub(crate) fn spans(&self, row: usize) -> &[Span] {
         self.spans
             .get(row)
             .and_then(Option::as_deref)
@@ -695,10 +695,10 @@ impl fmt::Display for Kind {
 /// both a trait and a function, and that is the right answer for "lines
 /// that start a code item".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct KindSet(u16);
+pub(crate) struct KindSet(u16);
 
 impl KindSet {
-    pub const EMPTY: Self = Self(0);
+    pub(crate) const EMPTY: Self = Self(0);
 
     /// One bit per kind, in `Kind::ALL` order. `u16` holds sixteen kinds;
     /// there are eleven.
@@ -712,7 +712,7 @@ impl KindSet {
 
     /// A set holding exactly `kinds`.
     #[must_use]
-    pub fn of(kinds: &[Kind]) -> Self {
+    pub(crate) fn of(kinds: &[Kind]) -> Self {
         kinds.iter().fold(Self::EMPTY, |mut set, &kind| {
             set.insert(kind);
             set
@@ -720,18 +720,18 @@ impl KindSet {
     }
 
     #[must_use]
-    pub fn contains(self, kind: Kind) -> bool {
+    pub(crate) fn contains(self, kind: Kind) -> bool {
         self.0 & Self::bit(kind) != 0
     }
 
     #[must_use]
-    pub fn is_empty(self) -> bool {
+    pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }
 
     /// Whether the two sets share a kind.
     #[must_use]
-    pub fn intersects(self, other: Self) -> bool {
+    pub(crate) fn intersects(self, other: Self) -> bool {
         self.0 & other.0 != 0
     }
 
@@ -743,25 +743,25 @@ impl KindSet {
 /// What [`code`] finds in a file: the kinds each line starts, and
 /// the extent of each code item with a body.
 #[derive(Debug, Clone, Default)]
-pub struct CodeItems {
+pub(crate) struct CodeItems {
     /// One set per line, by row.
-    pub kinds: Vec<KindSet>,
+    pub(crate) kinds: Vec<KindSet>,
     /// In order of their end lines; an inner extent ends before the one
     /// that holds it.
-    pub extents: Vec<Extent>,
+    pub(crate) extents: Vec<Extent>,
     /// Whether an end line reads as the end of its code item, as a
     /// closing brace does. A Python end line is only the last line of the
     /// body, so a code filter does not keep it (#612); `>` still
     /// reveals the extent.
-    pub keeps_end_lines: bool,
+    pub(crate) keeps_end_lines: bool,
 }
 
 /// The rows of one code item, from the line that starts it to its end
 /// line, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Extent {
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct Extent {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 /// The scopes `code` tests against, parsed once per call rather than
@@ -859,7 +859,7 @@ impl KindScopes {
 /// nothing and has no extent. Python opens no such scope: its extents come
 /// from indentation instead, in [`indented_extents`].
 #[must_use]
-pub fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
+pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     let syntax = detect(path, lines.get(0).as_deref())?;
     let scopes = KindScopes::new();
     let mut state = ParseState::new(syntax);

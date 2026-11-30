@@ -771,7 +771,7 @@ pub struct ActiveFilters {
 }
 
 /// One pass of verdicts over many lines, from [`ActiveFilters::pass`].
-pub struct VerdictPass<'a> {
+pub(crate) struct VerdictPass<'a> {
     filters: &'a ActiveFilters,
     plan: Plan<'a>,
     prefilter: Prefilter,
@@ -796,13 +796,22 @@ struct Plan<'a> {
 }
 
 impl VerdictPass<'_> {
-    /// As [`ActiveFilters::verdict`], for the next line of the pass.
-    pub fn verdict(&mut self, line: &str, kinds: KindSet) -> Verdict {
+    /// Decide how the next line of the pass, `line`, should be presented.
+    ///
+    /// A set with no enabled including filters leaves every line `Unmatched`,
+    /// so an empty or fully disabled set renders an ordinary, undimmed file
+    /// rather than a wholly dimmed one. The first matching filter wins, which
+    /// is what makes the set's order meaningful.
+    /// One pass over the line, not one per filter. See `compiled`.
+    pub(crate) fn verdict(&mut self, line: &str, kinds: KindSet) -> Verdict {
         self.verdict_noting(line, kinds, |_| {})
     }
 
-    /// As [`ActiveFilters::verdict_noting`], for the next line of the pass.
-    pub fn verdict_noting(
+    /// `verdict`, telling `over_limit` the index of each advanced filter
+    /// that took more steps on this line than the limit allows (#474).
+    /// Such a filter does not match the line. Every effective advanced
+    /// filter is tested on every line, so the count is exact.
+    pub(crate) fn verdict_noting(
         &mut self,
         line: &str,
         kinds: KindSet,
@@ -1010,7 +1019,7 @@ impl ActiveFilters {
     /// (#610): those an effective include filter matches by kind. A regex
     /// filter keeps no end line.
     #[must_use]
-    pub fn end_line_kinds(&self) -> KindSet {
+    pub(crate) fn end_line_kinds(&self) -> KindSet {
         let kinds: Vec<Kind> = self
             .filters
             .iter()
@@ -1471,25 +1480,17 @@ impl ActiveFilters {
         self.filters.iter().any(|filter| filter.enabled)
     }
 
-    /// Decide how `line` should be presented.
-    ///
-    /// A set with no enabled including filters leaves every line `Unmatched`,
-    /// so an empty or fully disabled set renders an ordinary, undimmed file
-    /// rather than a wholly dimmed one. The first matching filter wins, which
-    /// is what makes the set's order meaningful.
-    /// One pass over the line, not one per filter. See `compiled`.
-    ///
-    /// For one line. A loop over the lines of a file takes a [`pass`](Self::pass).
+    /// As [`VerdictPass::verdict`], for one line: for the tests. A loop
+    /// over the lines of a file takes a [`pass`](Self::pass).
+    #[cfg(test)]
     #[must_use]
-    pub fn verdict(&self, line: &str, kinds: KindSet) -> Verdict {
+    pub(crate) fn verdict(&self, line: &str, kinds: KindSet) -> Verdict {
         self.verdict_noting(line, kinds, |_| {})
     }
 
-    /// `verdict`, telling `over_limit` the index of each advanced filter
-    /// that took more steps on this line than the limit allows (#474).
-    /// Such a filter does not match the line. Every effective advanced
-    /// filter is tested on every line, so the count is exact.
-    pub fn verdict_noting(
+    /// As [`VerdictPass::verdict_noting`], for one line: for the tests.
+    #[cfg(test)]
+    pub(crate) fn verdict_noting(
         &self,
         line: &str,
         kinds: KindSet,
@@ -1502,7 +1503,7 @@ impl ActiveFilters {
     /// (#592). The answers are `verdict`'s; the pass also learns how often
     /// the lines hit, and asks the compiled set the cheaper way for that.
     #[must_use]
-    pub fn pass(&self) -> VerdictPass<'_> {
+    pub(crate) fn pass(&self) -> VerdictPass<'_> {
         VerdictPass {
             filters: self,
             plan: self.plan(),
