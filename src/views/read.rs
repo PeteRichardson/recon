@@ -547,8 +547,10 @@ fn capped(lines: Lines, truncated: bool, file_bytes: Option<u64>, bytes_read: u6
 /// instead of all of them going blank.
 const NAME_COLUMN_MAX: usize = 40;
 
-/// Columns a size occupies, right-aligned. `1023B` and `999.9K` both fit.
-const SIZE_COLUMN: usize = 6;
+/// Columns a size occupies, right-aligned. The unit changes at 1024, so a
+/// value can have four whole digits: `1023.9K`, `1023.9M`, `1023.9G` (#402).
+/// Every size below 1000 TiB fits; nothing a listing shows is that large.
+const SIZE_COLUMN: usize = 7;
 
 /// `bytes` as something readable at a glance, in the width `SIZE_COLUMN` gives.
 ///
@@ -556,7 +558,13 @@ const SIZE_COLUMN: usize = 6;
 /// above 1 KiB: `18.4K` says as much as `18841` in fewer columns, and the
 /// exact byte count is not what anyone scans a listing for.
 pub(crate) fn format_size(bytes: u64) -> String {
-    const UNITS: [(u64, char); 4] = [(1 << 30, 'G'), (1 << 20, 'M'), (1 << 10, 'K'), (1, 'B')];
+    const UNITS: [(u64, char); 5] = [
+        (1 << 40, 'T'),
+        (1 << 30, 'G'),
+        (1 << 20, 'M'),
+        (1 << 10, 'K'),
+        (1, 'B'),
+    ];
     for (scale, suffix) in UNITS {
         if bytes >= scale {
             return if scale == 1 {
@@ -838,5 +846,35 @@ mod tests {
             "not the link form: {}",
             contents.lines.line(0)
         );
+    }
+
+    /// The widest size below a change of unit is `1023.9K`: the unit changes
+    /// at 1024, not 1000. Its row must put the time where every other row
+    /// does (#402).
+    #[test]
+    fn the_time_column_aligns_for_the_widest_size() {
+        use crate::widgets::explorer::{Kind, Match};
+        let sized = |size: u64| Entry {
+            name: "a.log".into(),
+            kind: Kind::Plain,
+            size: Some(size),
+            modified: Some(SystemTime::UNIX_EPOCH),
+            matched: Match::Unknown,
+        };
+        let time_at = |row: &str| row.rfind(' ').expect("a row has a time");
+
+        let widest = listing_row(&sized(1_048_575), 8, None);
+        let small = listing_row(&sized(1), 8, None);
+
+        assert!(widest.contains("1023.9K"), "{widest:?}");
+        assert_eq!(time_at(&widest), time_at(&small), "\n{widest:?}\n{small:?}");
+    }
+
+    /// Without a `T`, 10 TiB is `10240.0G`, one column wider than the size
+    /// column (#402).
+    #[test]
+    fn ten_tebibytes_is_given_in_t() {
+        assert_eq!(format_size(10 << 40), "10.0T");
+        assert_eq!(format_size((1 << 40) - 1), "1023.9G");
     }
 }
