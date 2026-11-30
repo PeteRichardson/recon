@@ -324,9 +324,9 @@ impl Explorer<'_> {
     /// file has its parent listed, with the cursor on the file — which is
     /// already open in the view, so starting on `..` was strictly less
     /// useful.
-    pub(crate) fn new(path: String) -> Self {
+    pub(crate) fn new(path: &Path) -> Self {
         let mut explorer = Self::default();
-        let (dir, select) = locate(Path::new(&path));
+        let (dir, select) = locate(path);
         explorer.set_dir(dir, select);
         explorer
     }
@@ -1460,7 +1460,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
-        Explorer::new(dir.join("placeholder").display().to_string())
+        Explorer::new(&dir.join("placeholder"))
     }
 
     /// The rendered row for `name`, as cells, so styles can be read off it.
@@ -1641,7 +1641,7 @@ mod tests {
         let dir = fixture_dir("kinds_width");
         fs::create_dir_all(dir.join("the_longest_entry_here")).expect("create subdir");
         fs::write(dir.join("short.txt"), "x").expect("write");
-        let explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let explorer = Explorer::new(&dir.join("placeholder"));
 
         assert_eq!(
             explorer.preferred_width(),
@@ -1719,7 +1719,7 @@ mod tests {
         // claimed twice, and nothing here writes into the directory.
         let dir = nested_fixture("keys_up");
         for code in [KeyCode::Char('h'), KeyCode::Left] {
-            let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+            let mut explorer = Explorer::new(&dir.join("alpha.txt"));
             let start = explorer.dir.clone();
 
             press(&mut explorer, code);
@@ -1737,7 +1737,7 @@ mod tests {
     #[test]
     fn h_goes_up_regardless_of_what_is_selected() {
         let dir = nested_fixture("keys_up_any");
-        let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("alpha.txt"));
         select(&mut explorer, "beta_dir");
         let start = explorer.dir.clone();
 
@@ -1752,7 +1752,7 @@ mod tests {
         // claimed twice, and nothing here writes into the directory.
         let dir = nested_fixture("keys_down");
         for code in [KeyCode::Char('l'), KeyCode::Right] {
-            let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+            let mut explorer = Explorer::new(&dir.join("alpha.txt"));
             select(&mut explorer, "beta_dir");
 
             press(&mut explorer, code);
@@ -1776,7 +1776,7 @@ mod tests {
     fn l_and_right_on_a_file_load_it_and_ask_for_the_focus() {
         let dir = nested_fixture("keys_l_file");
         for code in [KeyCode::Char('l'), KeyCode::Right] {
-            let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+            let mut explorer = Explorer::new(&dir.join("alpha.txt"));
             select(&mut explorer, "gamma.txt");
 
             let action = press(&mut explorer, code);
@@ -1796,7 +1796,7 @@ mod tests {
     #[test]
     fn a_click_on_a_file_loads_it_without_asking_for_the_focus() {
         let dir = nested_fixture("click_l_file");
-        let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("alpha.txt"));
         // The drawn row, not the entry index: `click` reads `visible`, which
         // a filter can make shorter than `entries`. Nothing has rendered, so
         // the list is unscrolled and the row is also the line clicked.
@@ -1821,7 +1821,7 @@ mod tests {
     #[test]
     fn descending_selects_the_first_entry_and_previews_it() {
         let dir = nested_fixture("keys_first_entry");
-        let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("alpha.txt"));
         select(&mut explorer, "beta_dir");
 
         let action = press(&mut explorer, KeyCode::Char('l'));
@@ -1845,7 +1845,7 @@ mod tests {
         let dir = fixture_dir("keys_first_is_dir");
         fs::create_dir_all(dir.join("outer/aaa_dir")).expect("create");
         fs::write(dir.join("outer/zzz.txt"), "x").expect("write");
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
         select(&mut explorer, "outer");
 
         press(&mut explorer, KeyCode::Char('l'));
@@ -1863,7 +1863,7 @@ mod tests {
     fn descending_into_an_empty_directory_selects_the_parent_entry() {
         let dir = fixture_dir("keys_empty");
         fs::create_dir_all(dir.join("hollow")).expect("create");
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
         select(&mut explorer, "hollow");
 
         press(&mut explorer, KeyCode::Char('l'));
@@ -1876,7 +1876,7 @@ mod tests {
     #[test]
     fn going_up_selects_the_directory_just_left() {
         let dir = nested_fixture("keys_back_out");
-        let mut explorer = Explorer::new(dir.join("alpha.txt").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("alpha.txt"));
         select(&mut explorer, "beta_dir");
         press(&mut explorer, KeyCode::Char('l'));
         assert_eq!(
@@ -1902,7 +1902,7 @@ mod tests {
     #[test]
     fn enter_on_the_parent_entry_also_selects_the_directory_just_left() {
         let dir = nested_fixture("keys_enter_parent");
-        let mut explorer = Explorer::new(dir.join("beta_dir/inner_a.txt").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("beta_dir/inner_a.txt"));
         select(&mut explorer, PARENT);
 
         enter(&mut explorer);
@@ -1917,7 +1917,7 @@ mod tests {
     #[test]
     fn a_file_argument_selects_that_file() {
         let dir = nested_fixture("arg_file");
-        let explorer = Explorer::new(dir.join("gamma.txt").display().to_string());
+        let explorer = Explorer::new(&dir.join("gamma.txt"));
 
         assert_eq!(selected_name(&explorer), "gamma.txt");
     }
@@ -1925,7 +1925,7 @@ mod tests {
     #[test]
     fn a_directory_argument_lists_that_directory_and_selects_its_first_entry() {
         let dir = nested_fixture("arg_dir");
-        let explorer = Explorer::new(dir.display().to_string());
+        let explorer = Explorer::new(&dir);
 
         assert_eq!(
             explorer.dir.file_name().expect("named"),
@@ -1965,7 +1965,7 @@ mod tests {
     /// run, not about the explorer.
     #[test]
     fn bare_filename_lists_current_directory() {
-        let explorer = Explorer::new("any-bare-name.txt".to_string());
+        let explorer = Explorer::new(Path::new("any-bare-name.txt"));
         let cwd = std::env::current_dir().expect("cwd");
 
         assert_eq!(
@@ -2050,7 +2050,7 @@ mod tests {
         for file in files {
             fs::write(dir.join(file), "x").expect("write fixture");
         }
-        Explorer::new(dir.join("placeholder").display().to_string())
+        Explorer::new(&dir.join("placeholder"))
     }
 
     /// Bytewise order put every capitalised name in a block above every
@@ -2128,7 +2128,7 @@ mod tests {
         fs::write(dir.join("zed.log"), "x").expect("write");
         // A relative target, resolved against the link's own directory.
         std::os::unix::fs::symlink("real", dir.join("link")).expect("symlink");
-        let explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let explorer = Explorer::new(&dir.join("placeholder"));
 
         assert_eq!(listing(&explorer), ["../", "link/", "real/", "zed.log"]);
         let link = explorer
@@ -2161,7 +2161,7 @@ mod tests {
         std::os::unix::fs::symlink("plain.log", dir.join("to_plain")).expect("ln");
         std::os::unix::fs::symlink("run.sh", dir.join("to_run")).expect("ln");
         std::os::unix::fs::symlink("missing", dir.join("dangling")).expect("ln");
-        let explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let explorer = Explorer::new(&dir.join("placeholder"));
         let kind_of = |name: &str| {
             explorer
                 .entries
@@ -2255,7 +2255,7 @@ mod tests {
         let dir = fixture_dir("special_socket");
         fs::write(dir.join("a.log"), "x").expect("write");
         let _listener = std::os::unix::net::UnixListener::bind(dir.join("sock")).expect("bind");
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
 
         assert_eq!(kind_named(&explorer, "sock"), Kind::Special);
         assert_listed_but_never_read(&mut explorer, "sock");
@@ -2272,7 +2272,7 @@ mod tests {
         let dir = fixture_dir("broken_link_scan");
         fs::write(dir.join("a.log"), "x").expect("write");
         std::os::unix::fs::symlink("nowhere", dir.join("gone.log")).expect("ln");
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
 
         assert_eq!(kind_named(&explorer, "gone.log"), Kind::Broken);
         assert_eq!(listing(&explorer), ["../", "a.log", "gone.log"]);
@@ -2289,7 +2289,7 @@ mod tests {
         let dir = fixture_dir("broken_link_open");
         fs::write(dir.join("a.log"), "x").expect("write");
         std::os::unix::fs::symlink("nowhere", dir.join("gone.log")).expect("ln");
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
         select(&mut explorer, "gone.log");
 
         assert!(
@@ -2311,7 +2311,7 @@ mod tests {
         let dir = fixture_dir("symlink_cycle");
         fs::write(dir.join("a.log"), "x").expect("write");
         std::os::unix::fs::symlink("cycle", dir.join("cycle")).expect("ln");
-        let explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let explorer = Explorer::new(&dir.join("placeholder"));
 
         let cycle = explorer
             .entries
@@ -2406,7 +2406,7 @@ mod tests {
             return;
         };
 
-        let mut explorer = Explorer::new(dir.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("placeholder"));
         assert_eq!(
             explorer.entries.len(),
             2,
@@ -2438,7 +2438,7 @@ mod tests {
             return;
         };
 
-        let mut explorer = Explorer::new(dir.join(&raw).join("inner").display().to_string());
+        let mut explorer = Explorer::new(&dir.join(&raw).join("inner"));
         assert_eq!(
             explorer.dir.file_name(),
             Some(raw.as_os_str()),
@@ -2502,7 +2502,7 @@ mod tests {
     #[test]
     fn path_with_directory_lists_that_directory() {
         let dir = repo_like("path_with_directory");
-        let explorer = Explorer::new(dir.join("src/lib.rs").display().to_string());
+        let explorer = Explorer::new(&dir.join("src/lib.rs"));
         assert!(
             explorer.entries.iter().any(|e| e.name == "lib.rs"),
             "expected lib.rs among entries, got {:?}",
@@ -2514,7 +2514,7 @@ mod tests {
     /// An unreadable directory still offers `..` so the user can escape.
     #[test]
     fn missing_directory_still_offers_parent() {
-        let explorer = Explorer::new("no/such/dir/file.txt".to_string());
+        let explorer = Explorer::new(Path::new("no/such/dir/file.txt"));
         assert_eq!(names(&explorer), vec![PARENT]);
     }
 
@@ -2539,7 +2539,7 @@ mod tests {
         for file in files {
             fs::write(dir.join(file), "x").expect("write fixture");
         }
-        Explorer::new(dir.join("placeholder").display().to_string())
+        Explorer::new(&dir.join("placeholder"))
     }
 
     /// An explorer pane over a known set of names, for search assertions. Each test
@@ -2959,7 +2959,7 @@ mod tests {
     #[test]
     fn enter_on_a_file_requests_a_load() {
         let dir = repo_like("enter_on_file");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         select(&mut explorer, "Cargo.toml");
 
         let action = enter(&mut explorer);
@@ -2976,7 +2976,7 @@ mod tests {
     #[test]
     fn enter_on_a_directory_navigates_into_it() {
         let dir = repo_like("enter_on_directory");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         select(&mut explorer, "src");
 
         let action = enter(&mut explorer);
@@ -2998,7 +2998,7 @@ mod tests {
     /// used to land on `..` itself, which is the way back out.
     fn descending_selects_the_first_entry_not_the_parent() {
         let dir = repo_like("descend_first_entry");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         select(&mut explorer, "src");
         enter(&mut explorer);
         assert_eq!(explorer.selected(), Some(1));
@@ -3007,7 +3007,7 @@ mod tests {
     #[test]
     fn parent_entry_climbs_back_up() {
         let dir = repo_like("parent_climbs");
-        let mut explorer = Explorer::new(dir.join("src/lib.rs").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("src/lib.rs"));
         let start = explorer.dir.clone();
         select(&mut explorer, PARENT);
 
@@ -3026,7 +3026,7 @@ mod tests {
     #[test]
     fn round_trip_returns_to_the_same_directory() {
         let dir = repo_like("explorer_round_trip");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         let start = explorer.dir.clone();
 
         select(&mut explorer, "src");
@@ -3041,7 +3041,7 @@ mod tests {
     #[test]
     fn starts_on_the_launched_file() {
         let dir = repo_like("starts_on_file");
-        let explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let explorer = Explorer::new(&dir.join("Cargo.toml"));
         assert_eq!(selected_name(&explorer), "Cargo.toml");
     }
 
@@ -3050,7 +3050,7 @@ mod tests {
     #[test]
     fn select_next_advances_selection() {
         let dir = repo_like("select_next");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         explorer.select(0);
         explorer.select_next();
         assert_eq!(explorer.selected(), Some(1));
@@ -3059,7 +3059,7 @@ mod tests {
     #[test]
     fn select_previous_clamps_at_first_entry() {
         let dir = repo_like("select_previous");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         explorer.select(0);
         explorer.select_previous();
         assert_eq!(explorer.selected(), Some(0));
@@ -3282,7 +3282,7 @@ mod tests {
     #[test]
     fn j_and_k_move_in_vim_directions() {
         let dir = repo_like("j_and_k");
-        let mut explorer = Explorer::new(dir.join("Cargo.toml").display().to_string());
+        let mut explorer = Explorer::new(&dir.join("Cargo.toml"));
         explorer.select(0);
         press(&mut explorer, KeyCode::Char('j'));
         assert_eq!(explorer.selected(), Some(1), "j should move down");
@@ -3304,7 +3304,7 @@ mod tests {
         fs::write(root.join("real/inside.txt"), "x").expect("write");
         std::os::unix::fs::symlink("real", root.join("link")).expect("symlink");
 
-        let mut explorer = Explorer::new(root.join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&root.join("placeholder"));
         select(&mut explorer, "link");
         explorer.activate_selection();
 
@@ -3325,7 +3325,7 @@ mod tests {
     /// recon was launched in.
     #[test]
     fn a_relative_start_directory_can_still_be_climbed_out_of() {
-        let mut explorer = Explorer::new(".".to_string());
+        let mut explorer = Explorer::new(Path::new("."));
 
         assert!(
             explorer.dir.is_absolute(),
@@ -3342,7 +3342,7 @@ mod tests {
     /// `<cwd>/..` — and climbing out of it must not land back in the cwd.
     #[test]
     fn a_parent_argument_is_collapsed_rather_than_kept_literally() {
-        let explorer = Explorer::new("..".to_string());
+        let explorer = Explorer::new(Path::new(".."));
         let cwd = std::env::current_dir().expect("cwd");
 
         assert_eq!(explorer.dir, cwd.parent().expect("cwd has a parent"));
@@ -3358,7 +3358,7 @@ mod tests {
     fn files_lists_every_non_directory_with_its_index_and_absolute_path() {
         let explorer = explorer_over("match_files", &["a.log", "b.log"]);
         std::fs::create_dir_all(explorer.dir().join("sub")).expect("subdir");
-        let explorer = Explorer::new(explorer.dir().join("placeholder").display().to_string());
+        let explorer = Explorer::new(&explorer.dir().join("placeholder"));
 
         let files = explorer.files();
         let names: Vec<_> = files
@@ -3386,7 +3386,7 @@ mod tests {
     fn listed_files_follows_the_visible_rows_and_carries_the_answer() {
         let explorer = explorer_over("listed_files", &["no.log", "unk.log", "yes.log"]);
         std::fs::create_dir_all(explorer.dir().join("sub")).expect("subdir");
-        let mut explorer = Explorer::new(explorer.dir().join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&explorer.dir().join("placeholder"));
         let idx = |explorer: &Explorer<'_>, name: &str| {
             explorer
                 .entries
@@ -3528,7 +3528,7 @@ mod tests {
     fn hide_mode_removes_no_answers_and_keeps_unknown_and_directories() {
         let explorer = explorer_over("hide_basic", &["no.log", "unk.log", "yes.log"]);
         std::fs::create_dir_all(explorer.dir().join("sub")).expect("subdir");
-        let mut explorer = Explorer::new(explorer.dir().join("placeholder").display().to_string());
+        let mut explorer = Explorer::new(&explorer.dir().join("placeholder"));
         let idx = |explorer: &Explorer<'_>, name: &str| {
             explorer
                 .entries()

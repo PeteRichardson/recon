@@ -341,13 +341,11 @@ pub(crate) struct FileView<'a> {
     /// `render` has the real figure and this is the last one it saw. Zero
     /// before the first render, which makes the margin zero too.
     viewport_height: u16,
-    /// The selection to paint this frame, as buffer rows and character
-    /// columns with the end exclusive, or `None` (#67). Set by `App` before
+    /// The selection to paint this frame, or `None` (#67). Set by `App` before
     /// every render from an anchor it holds in *source* lines — this pane
     /// cannot translate one, so it is handed the answer rather than the
-    /// question, the same way `set_line_numbers` is. Rows between the two
-    /// ends are painted whole.
-    selection: Option<((usize, usize), (usize, usize))>,
+    /// question, the same way `set_line_numbers` is.
+    selection: Option<Selection>,
     /// The minimap to draw at the right of the text (#523), as `App` built
     /// it for this frame, or `None` for no map. `App` decides when there is
     /// one; this pane only draws it.
@@ -1005,7 +1003,7 @@ impl FileView<'_> {
     }
 
     /// The selection to paint on the next render — see the field.
-    pub(crate) fn set_selection(&mut self, selection: Option<((usize, usize), (usize, usize))>) {
+    pub(crate) fn set_selection(&mut self, selection: Option<Selection>) {
         self.selection = selection;
     }
 
@@ -1027,7 +1025,7 @@ impl FileView<'_> {
     /// glyph as two cells — until the column is reached. A click in the
     /// gutter is column 0; one past the last character is the character
     /// count, where `$` also puts the cursor.
-    pub(crate) fn position_at(&self, line: u16, column: u16) -> Option<(usize, usize)> {
+    pub(crate) fn position_at(&self, line: u16, column: u16) -> Option<Pos> {
         let (top_row, top_col) = self.textarea.scroll_top();
         let row = usize::from(top_row) + usize::from(line);
         let text = self.textarea.lines().get(row)?;
@@ -1042,11 +1040,11 @@ impl FileView<'_> {
                 c.width().unwrap_or(0)
             };
             if target < width + cells {
-                return Some((row, index));
+                return Some(Pos::new(row, index));
             }
             width += cells;
         }
-        Some((row, text.chars().count()))
+        Some(Pos::new(row, text.chars().count()))
     }
 
     /// Request that the cursor be scrolled onto `row` of the pane the next
@@ -1353,6 +1351,29 @@ impl<'a> FileView<'a> {
 /// else ever pushed at the same offset wins.
 const SYNTAX_PRIORITY: u8 = 1;
 
+/// A row and a column in characters, not bytes. The row is a buffer row
+/// where the file view takes or gives one; `visible_span` gives rows of
+/// the visible set, and `painted_selection` moves them into the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pos {
+    pub(crate) row: usize,
+    pub(crate) col: usize,
+}
+
+impl Pos {
+    pub(crate) const fn new(row: usize, col: usize) -> Self {
+        Self { row, col }
+    }
+}
+
+/// A selection to paint (#67): from `start` to `end`, the end exclusive.
+/// The rows between the two ends are whole rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Selection {
+    pub(crate) start: Pos,
+    pub(crate) end: Pos,
+}
+
 /// Priority of the selection bar (#67). Above syntax, though the two never
 /// share a row: `apply_syntax` skips selected rows, so this is a statement
 /// of intent for anything pushed later at the same byte.
@@ -1492,7 +1513,9 @@ impl FileView<'_> {
     fn left_alone(&self) -> LeftAlone {
         LeftAlone {
             cursor: self.active.then(|| self.textarea.cursor().0),
-            selected: self.selection.map(|(start, end)| start.0..=end.0),
+            selected: self
+                .selection
+                .map(|Selection { start, end }| start.row..=end.row),
             styled: self
                 .textarea
                 .line_styles()
@@ -1564,15 +1587,15 @@ impl FileView<'_> {
     /// cursor at the end of one — paints nothing, which the fork would have
     /// skipped anyway.
     fn paint_selection(&mut self) {
-        let Some(((start_row, start_col), (end_row, end_col))) = self.selection else {
+        let Some(Selection { start, end }) = self.selection else {
             return;
         };
         let rows = self.textarea.lines().len();
-        for row in start_row..=end_row.min(rows.saturating_sub(1)) {
+        for row in start.row..=end.row.min(rows.saturating_sub(1)) {
             let line = &self.textarea.lines()[row];
-            let from = if row == start_row { start_col } else { 0 };
-            let to = if row == end_row {
-                end_col
+            let from = if row == start.row { start.col } else { 0 };
+            let to = if row == end.row {
+                end.col
             } else {
                 line.chars().count()
             };

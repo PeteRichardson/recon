@@ -20,6 +20,7 @@ use super::App;
 use crate::lines::Lines;
 use crate::visible::Visible;
 use crate::widgets::Focus;
+use crate::widgets::fileview::{Pos, Selection};
 
 /// The fixed end of a selection in progress. The moving end is the cursor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,13 +164,16 @@ pub(crate) fn visible_span(
     visible: &Visible,
     visual: &Visual,
     cursor: End,
-) -> Option<((usize, usize), (usize, usize))> {
+) -> Option<Selection> {
     let range = Range::new(visible, visual, cursor);
     let (first_row, last_row) = range.end_rows()?;
     let columns = |row: usize| Some(range.columns(lines, visible.get(row)?));
     let (start, _) = columns(first_row)?;
     let (_, end) = columns(last_row)?;
-    Some(((first_row, start), (last_row, end)))
+    Some(Selection {
+        start: Pos::new(first_row, start),
+        end: Pos::new(last_row, end),
+    })
 }
 
 impl App<'_> {
@@ -297,9 +301,9 @@ impl App<'_> {
     /// An end that falls outside the window is clipped to the window's edge
     /// row, taken whole: the rows between the ends are whole rows, and a
     /// window edge is always between the ends when this clips at all.
-    pub(crate) fn painted_selection(&self) -> Option<((usize, usize), (usize, usize))> {
+    pub(crate) fn painted_selection(&self) -> Option<Selection> {
         let visual = self.visual?;
-        let (start, end) = visible_span(
+        let Selection { start, end } = visible_span(
             self.document.lines(),
             self.document.visible(),
             &visual,
@@ -307,21 +311,21 @@ impl App<'_> {
         )?;
         let window_start = self.view.window_start();
         let window_end = self.view.window_end();
-        if end.0 < window_start || start.0 >= window_end || window_end == 0 {
+        if end.row < window_start || start.row >= window_end || window_end == 0 {
             return None;
         }
-        let start = if start.0 < window_start {
-            (0, 0)
+        let start = if start.row < window_start {
+            Pos::new(0, 0)
         } else {
-            (start.0 - window_start, start.1)
+            Pos::new(start.row - window_start, start.col)
         };
-        let end = if end.0 >= window_end {
+        let end = if end.row >= window_end {
             let row = window_end - 1 - window_start;
-            (row, self.view.line_len(row))
+            Pos::new(row, self.view.line_len(row))
         } else {
-            (end.0 - window_start, end.1)
+            Pos::new(end.row - window_start, end.col)
         };
-        Some((start, end))
+        Some(Selection { start, end })
     }
 
     /// The one rule for where a selection can live: in the view, over the
@@ -445,28 +449,35 @@ mod tests {
         assert_eq!(yank.text, "é f");
     }
 
+    fn span(start: (usize, usize), end: (usize, usize)) -> Selection {
+        Selection {
+            start: Pos::new(start.0, start.1),
+            end: Pos::new(end.0, end.1),
+        }
+    }
+
     #[test]
     fn the_painted_span_is_in_visible_rows_with_the_ends_columns() {
         let text = lines(&["a0", "b1", "a2", "b3", "a4"]);
         let visible: Visible = [0, 2, 4].into_iter().collect();
         assert_eq!(
             visible_span(&text, &visible, &charwise(0, 1), (4, 0)),
-            Some(((0, 1), (2, 1)))
+            Some(span((0, 1), (2, 1)))
         );
         // A hidden anchor: the first visible row after it, from column 0.
         assert_eq!(
             visible_span(&text, &visible, &charwise(1, 1), (4, 0)),
-            Some(((1, 0), (2, 1)))
+            Some(span((1, 0), (2, 1)))
         );
         // Line-wise: whole rows, whatever the columns.
         assert_eq!(
             visible_span(&text, &visible, &linewise(2), (4, 0)),
-            Some(((1, 0), (2, 2)))
+            Some(span((1, 0), (2, 2)))
         );
         // One line, character-wise.
         assert_eq!(
             visible_span(&text, &all(5), &charwise(1, 0), (1, 1)),
-            Some(((1, 0), (1, 2)))
+            Some(span((1, 0), (1, 2)))
         );
         assert_eq!(
             visible_span(&text, &[4].into_iter().collect(), &linewise(0), (2, 0)),

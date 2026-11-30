@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::fileview::{Pos, Selection};
 
 // ---- visual mode and the yank (#67) ---------------------------------
 
@@ -362,11 +363,16 @@ fn a_search_grows_the_selection_to_the_hit_while_typing() {
         );
         // `gamma ` is six characters, so the hit is at column 6 and a
         // character-wise selection includes it: the end is exclusive.
-        let expected = if linewise {
-            ((0, 0), (2, "gamma ERROR here".len()))
-        } else {
-            ((0, 2), (2, 7))
-        };
+        let start = Pos::new(0, if linewise { 0 } else { 2 });
+        let end = Pos::new(
+            2,
+            if linewise {
+                "gamma ERROR here".len()
+            } else {
+                7
+            },
+        );
+        let expected = Selection { start, end };
         assert_eq!(
             app.painted_selection(),
             Some(expected),
@@ -475,10 +481,9 @@ fn esc_in_the_prompt_restores_the_selection_with_the_origin() {
     );
     // Back to a one-character selection on the origin line: the painted
     // span starts and ends on the same row, one column wide.
-    let ((start_row, start_col), (end_row, end_col)) =
-        app.painted_selection().expect("the selection is painted");
-    assert_eq!(start_row, end_row, "the selection is still grown");
-    assert_eq!((start_col, end_col), (col, col + 1));
+    let Selection { start, end } = app.painted_selection().expect("the selection is painted");
+    assert_eq!(start.row, end.row, "the selection is still grown");
+    assert_eq!((start.col, end.col), (col, col + 1));
 }
 
 /// The global Esc order is unchanged by the grown selection: outside the
