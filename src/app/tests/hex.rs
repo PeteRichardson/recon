@@ -11,17 +11,6 @@ fn app_over_bytes(name: &str, bytes: &[u8]) -> App<'static> {
     }))
 }
 
-/// The lines `--emit lines` would write.
-fn emitted(app: &App) -> Vec<String> {
-    let emit::Exit::Emit { lines, .. } = app.collect(emit::Emit::Lines) else {
-        panic!("silent");
-    };
-    lines
-        .into_iter()
-        .map(|line| String::from_utf8(line).expect("a dump is ASCII"))
-        .collect()
-}
-
 /// A binary file's cycle is hex alone, so `-` has nowhere to go and says
 /// so (#455). It used to show the `<binary file>` refusal.
 #[test]
@@ -54,7 +43,10 @@ fn emit_lines_writes_the_dump() {
     let bytes: Vec<u8> = (0..20).collect();
     let app = app_over_bytes("hex_app_emit", &bytes);
 
-    assert_eq!(emitted(&app), crate::hex::lines(&bytes));
+    assert_eq!(
+        emitted(app.collect(emit::Emit::Lines)).0,
+        crate::hex::lines(&bytes)
+    );
 }
 
 #[test]

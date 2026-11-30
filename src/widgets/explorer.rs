@@ -2020,21 +2020,6 @@ mod tests {
         );
     }
 
-    /// The real repo root, in the pane's own order — a guard that the listing
-    /// is sorted at all, over a directory nobody curated for the test. Found
-    /// through the manifest directory rather than the cwd, so the test reads
-    /// the same root wherever the suite is run from (#163).
-    #[test]
-    fn entries_after_parent_are_sorted() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let explorer = Explorer::new(root.display().to_string());
-        let rest = &explorer.entries[1..];
-        let mut sorted = rest.to_vec();
-        sort_listing(&mut sorted);
-
-        assert_eq!(drawn(rest), drawn(&sorted));
-    }
-
     // ---- #96: how the listing is ordered --------------------------------
 
     fn entry(name: &str, kind: Kind) -> Entry {
@@ -2098,6 +2083,35 @@ mod tests {
         assert_eq!(
             listing(&explorer),
             ["../", "src/", "zeta_dir/", "app.log", "beta.rs"]
+        );
+    }
+
+    /// Every rule at once, against an order written by hand: the parent row
+    /// first, then the directories, then the files, each group by name with
+    /// case folded. It used to sort the real repo root with `sort_listing`
+    /// and compare the listing with that, which passed whatever the order
+    /// was (#395).
+    #[test]
+    fn the_parent_comes_first_then_directories_then_files_by_name() {
+        let explorer = sort_fixture(
+            "sort_every_rule",
+            &["Zeta_dir", "docs", "Build"],
+            &["main.rs", "LICENSE", "a.log", "Cargo.toml", "zz.txt"],
+        );
+
+        assert_eq!(
+            listing(&explorer),
+            [
+                "../",
+                "Build/",
+                "docs/",
+                "Zeta_dir/",
+                "a.log",
+                "Cargo.toml",
+                "LICENSE",
+                "main.rs",
+                "zz.txt",
+            ]
         );
     }
 

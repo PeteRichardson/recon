@@ -91,7 +91,7 @@ fn hiding_the_focused_pane_moves_focus_to_the_file_view() {
 /// A hidden pane keeps its state, and its global keys still work.
 #[test]
 fn a_hidden_filter_pane_keeps_its_global_keys() {
-    let mut app = app_with_two_filters("hide_global_keys");
+    let mut app = app_with_alpha_and_beta_typed("hide_global_keys");
     key(&mut app, KeyCode::Char('F'));
 
     typed(&mut app, "01");
@@ -198,7 +198,7 @@ fn the_status_line_says_when_file_matching_is_off() {
 /// so a user who hid it knows why lines are coloured or gone.
 #[test]
 fn the_status_line_counts_filters_on_while_the_pane_is_hidden() {
-    let mut app = app_with_two_filters("hide_status");
+    let mut app = app_with_alpha_and_beta_typed("hide_status");
     assert!(
         !status_line(&mut app).contains("filters: "),
         "shown pane, no indicator"
@@ -560,7 +560,9 @@ fn ctrl_n_toggles_the_neighbor_lines() {
     assert_eq!(fg_of(&app, 1), app.filters.dim_style().fg);
 }
 
-fn app_with_two_filters(name: &str) -> App<'static> {
+/// Scratch filters `alpha` and `beta`, each typed through `f i` the way
+/// a user adds one, over three lines that each match at most one.
+fn app_with_alpha_and_beta_typed(name: &str) -> App<'static> {
     let mut app = app_over_file(name, "alpha\nbeta\ngamma\n");
     for pattern in ["alpha", "beta"] {
         key(&mut app, KeyCode::Char('f'));
@@ -588,7 +590,7 @@ fn settle(app: &mut App) {
 
 #[test]
 fn enter_toggles_the_selected_filter_from_the_pane() {
-    let mut app = app_with_two_filters("pane_toggle");
+    let mut app = app_with_alpha_and_beta_typed("pane_toggle");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Enter);
@@ -599,7 +601,7 @@ fn enter_toggles_the_selected_filter_from_the_pane() {
 /// Toggling must re-evaluate: the view is what the pane is controlling.
 #[test]
 fn toggling_a_filter_restyles_the_view() {
-    let mut app = app_with_two_filters("pane_toggle_view");
+    let mut app = app_with_alpha_and_beta_typed("pane_toggle_view");
     focus_filter_pane(&mut app);
     let before = view_line_styles(&app);
 
@@ -610,7 +612,7 @@ fn toggling_a_filter_restyles_the_view() {
 
 #[test]
 fn d_deletes_the_selected_filter() {
-    let mut app = app_with_two_filters("pane_delete");
+    let mut app = app_with_alpha_and_beta_typed("pane_delete");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('d'));
@@ -627,7 +629,7 @@ fn d_deletes_the_selected_filter() {
 /// and no undo.
 #[test]
 fn ctrl_d_does_not_delete_the_selected_filter() {
-    let mut app = app_with_two_filters("pane_ctrl_d");
+    let mut app = app_with_alpha_and_beta_typed("pane_ctrl_d");
     focus_filter_pane(&mut app);
 
     app.handle_event(event::Event::Key(KeyEvent::new(
@@ -643,7 +645,7 @@ fn ctrl_d_does_not_delete_the_selected_filter() {
 /// this binding exists to remove.
 #[test]
 fn c_opens_the_prompt_prefilled_with_the_selected_pattern() {
-    let mut app = app_with_two_filters("pane_edit_prefill");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_prefill");
     focus_filter_pane(&mut app);
     key(&mut app, KeyCode::Char('j'));
 
@@ -663,7 +665,7 @@ fn c_opens_the_prompt_prefilled_with_the_selected_pattern() {
 /// replacement at the end and silently reordered the set.
 #[test]
 fn committing_an_edit_replaces_the_pattern_in_place() {
-    let mut app = app_with_two_filters("pane_edit_commit");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_commit");
     focus_filter_pane(&mut app);
     let colour = app.filters.filters()[0].style;
 
@@ -713,7 +715,7 @@ fn committing_an_edit_restyles_the_view() {
 /// the typo can be corrected rather than retyped from nothing.
 #[test]
 fn an_invalid_edit_reports_and_leaves_the_filter_alone() {
-    let mut app = app_with_two_filters("pane_edit_invalid");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_invalid");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('c'));
@@ -733,7 +735,7 @@ fn an_invalid_edit_reports_and_leaves_the_filter_alone() {
 /// could commit an empty pattern, which `S` would then save (#347).
 #[test]
 fn an_empty_edit_reports_and_leaves_the_filter_alone() {
-    let mut app = app_with_two_filters("pane_edit_emptied");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_emptied");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('c'));
@@ -751,7 +753,7 @@ fn an_empty_edit_reports_and_leaves_the_filter_alone() {
 
 #[test]
 fn escape_abandons_an_edit_and_leaves_the_filter_untouched() {
-    let mut app = app_with_two_filters("pane_edit_escape");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_escape");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('c'));
@@ -769,7 +771,7 @@ fn escape_abandons_an_edit_and_leaves_the_filter_untouched() {
 /// every line, so the filter would silently start colouring the whole file.
 #[test]
 fn backspacing_an_edit_away_cancels_it_rather_than_emptying_the_filter() {
-    let mut app = app_with_two_filters("pane_edit_backspace");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_backspace");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('c'));
@@ -787,7 +789,7 @@ fn backspacing_an_edit_away_cancels_it_rather_than_emptying_the_filter() {
 
 #[test]
 fn m_in_the_filter_pane_flips_the_selected_filter_to_context_and_back() {
-    let mut app = app_with_two_filters("ctx_toggle");
+    let mut app = app_with_alpha_and_beta_typed("ctx_toggle");
     key(&mut app, KeyCode::Char('f'));
 
     key(&mut app, KeyCode::Char('m'));
@@ -826,7 +828,7 @@ fn editing_an_excluding_filter_keeps_its_sense() {
 /// its pattern was corrected.
 #[test]
 fn editing_preserves_the_filters_enabled_state() {
-    let mut app = app_with_two_filters("pane_edit_enabled");
+    let mut app = app_with_alpha_and_beta_typed("pane_edit_enabled");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Enter);
@@ -845,7 +847,7 @@ fn editing_preserves_the_filters_enabled_state() {
 /// open a prompt that then swallows every following key.
 #[test]
 fn ctrl_c_does_not_open_an_edit_prompt() {
-    let mut app = app_with_two_filters("pane_ctrl_c");
+    let mut app = app_with_alpha_and_beta_typed("pane_ctrl_c");
     focus_filter_pane(&mut app);
 
     app.handle_event(event::Event::Key(KeyEvent::new(
@@ -872,7 +874,7 @@ fn c_on_an_empty_set_opens_nothing() {
 /// Same defect, for the toggle binding.
 #[test]
 fn ctrl_enter_does_not_toggle_the_selected_filter() {
-    let mut app = app_with_two_filters("pane_ctrl_space");
+    let mut app = app_with_alpha_and_beta_typed("pane_ctrl_space");
     focus_filter_pane(&mut app);
 
     app.handle_event(event::Event::Key(KeyEvent::new(
@@ -890,7 +892,7 @@ fn ctrl_enter_does_not_toggle_the_selected_filter() {
 /// doing nothing (#120 §7).
 #[test]
 fn slash_from_the_filter_pane_opens_the_search_prompt() {
-    let mut app = app_with_two_filters("filter_pane_slash");
+    let mut app = app_with_alpha_and_beta_typed("filter_pane_slash");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('/'));
@@ -1020,7 +1022,7 @@ fn deleting_the_last_filter_while_zoomed_keeps_the_pane_on_screen() {
 
 #[test]
 fn j_and_k_move_the_filter_selection() {
-    let mut app = app_with_two_filters("pane_select");
+    let mut app = app_with_alpha_and_beta_typed("pane_select");
     focus_filter_pane(&mut app);
 
     key(&mut app, KeyCode::Char('j'));

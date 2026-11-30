@@ -175,8 +175,15 @@ fn shown(app: &App) -> String {
 }
 
 fn draw(app: &mut App) {
-    let mut buf = Buffer::empty(AREA);
-    app.render(AREA, &mut buf);
+    frame_in(app, AREA);
+}
+
+/// `app` drawn on `area`, cell by cell, for a test that reads styles or
+/// single cells. `rendered_in` and `status_line_in` read it as text.
+fn frame_in(app: &mut App, area: Rect) -> Buffer {
+    let mut buf = Buffer::empty(area);
+    app.render(area, &mut buf);
+    buf
 }
 
 /// A mouse event of `kind` at `column`, `row`.
@@ -274,15 +281,9 @@ fn focus_filter_pane(app: &mut App) {
     panic!("could not reach the filter pane by tabbing");
 }
 
+/// The bottom row while a prompt is open: the prompt draws there.
 fn prompt_line(app: &mut App) -> String {
-    let mut buf = Buffer::empty(AREA);
-    app.render(AREA, &mut buf);
-    let y = AREA.height - 1;
-    (0..AREA.width)
-        .map(|x| buf[(x, y)].symbol())
-        .collect::<String>()
-        .trim_end()
-        .to_string()
+    status_line_in(app, AREA)
 }
 fn prompt<'a>(app: &'a App) -> &'a SearchPrompt {
     app.prompt.as_ref().expect("the prompt should be open")
@@ -300,12 +301,34 @@ fn set_count(app: &mut App, before: u32, after: u32) {
     );
 }
 
+/// The lines and the summary an `Exit` carries, read back from the spool
+/// when the lines went there. Panics on an exit that emits nothing.
+fn emitted(exit: emit::Exit) -> (Vec<String>, String) {
+    match exit {
+        emit::Exit::Emit { lines, summary, .. } => (
+            lines
+                .into_iter()
+                .map(|line| String::from_utf8(line).expect("utf-8 fixture"))
+                .collect(),
+            summary,
+        ),
+        emit::Exit::Spooled { mut spool, summary } => {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut text = String::new();
+            spool.seek(SeekFrom::Start(0)).expect("seek the spool");
+            spool.read_to_string(&mut text).expect("utf-8 fixture");
+            (text.lines().map(ToString::to_string).collect(), summary)
+        }
+        other => panic!("the session emitted nothing: {other:?}"),
+    }
+}
+
 /// Returns the styles the file view is currently rendering with.
 fn view_line_styles(app: &App) -> Vec<Option<Style>> {
     app.view.textarea().line_styles().to_vec()
 }
 
-/// Create (or recreate) `target/test-appdirs/<name>/log.txt` with `body`,
+/// Create (or recreate) `target/test-fixtures/<name>/log.txt` with `body`,
 /// claiming the fixture directory name first so a duplicate is rejected
 /// loudly rather than racing another test for the same path.
 fn fixture_path(name: &str, body: &str) -> std::path::PathBuf {
@@ -325,27 +348,18 @@ fn app_over_file(name: &str, body: &str) -> App<'static> {
 
 /// The bottom row when no prompt is open.
 fn status_line(app: &mut App) -> String {
-    let mut buf = Buffer::empty(AREA);
-    app.render(AREA, &mut buf);
-    let y = AREA.height - 1;
-    (0..AREA.width)
-        .map(|x| buf[(x, y)].symbol())
-        .collect::<String>()
-        .trim_end()
-        .to_string()
+    status_line_in(app, AREA)
 }
 
 /// The bottom row at an arbitrary width, for the narrow-terminal cases
 /// `AREA`'s 120 columns are far too generous to reach.
 fn status_line_at(app: &mut App, width: u16) -> String {
-    let area = Rect {
-        x: 0,
-        y: 0,
-        width,
-        height: 10,
-    };
-    let mut buf = Buffer::empty(area);
-    app.render(area, &mut buf);
+    status_line_in(app, Rect { width, ..AREA })
+}
+
+/// The bottom row of `app` drawn on `area`, with trailing blanks trimmed.
+fn status_line_in(app: &mut App, area: Rect) -> String {
+    let buf = frame_in(app, area);
     let y = area.height - 1;
     (0..area.width)
         .map(|x| buf[(x, y)].symbol())
@@ -420,11 +434,15 @@ fn flags_of(app: &App, set: usize) -> Vec<bool> {
 }
 
 fn rendered(app: &mut App) -> String {
-    let mut buf = Buffer::empty(AREA);
-    app.render(AREA, &mut buf);
-    (0..AREA.height)
+    rendered_in(app, AREA)
+}
+
+/// Every row of `app` drawn on `area`, joined by newlines.
+fn rendered_in(app: &mut App, area: Rect) -> String {
+    let buf = frame_in(app, area);
+    (0..area.height)
         .map(|y| {
-            (0..AREA.width)
+            (0..area.width)
                 .map(|x| buf[(x, y)].symbol())
                 .collect::<String>()
         })
@@ -442,9 +460,7 @@ const TALL: Rect = Rect {
 };
 
 fn draw_tall(app: &mut App) -> Buffer {
-    let mut buf = Buffer::empty(TALL);
-    app.render(TALL, &mut buf);
-    buf
+    frame_in(app, TALL)
 }
 
 /// The pattern the search holds, for tests.
@@ -468,7 +484,7 @@ impl App<'_> {
     }
 }
 
-/// A fixture project: `target/test-appdirs/<name>/` with a `go.mod` marker
+/// A fixture project: `target/test-fixtures/<name>/` with a `go.mod` marker
 /// in it and `log.txt` inside a `logs/` subdirectory, so the walk-up has an
 /// actual level to climb.
 ///
@@ -518,16 +534,7 @@ const HELP_AREA: Rect = Rect {
 
 /// The whole rendered frame as text, at `HELP_AREA`.
 fn screen(app: &mut App) -> String {
-    let mut buf = Buffer::empty(HELP_AREA);
-    app.render(HELP_AREA, &mut buf);
-    (0..HELP_AREA.height)
-        .map(|y| {
-            (0..HELP_AREA.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    rendered_in(app, HELP_AREA)
 }
 
 /// Swap in the recording double and a channel the test controls.

@@ -142,16 +142,7 @@ fn two_wrapping_warnings_both_render_in_full() {
         width: 80,
         height: 20,
     };
-    let mut buf = Buffer::empty(area);
-    app.render(area, &mut buf);
-    let screen = (0..area.height)
-        .map(|y| {
-            (0..area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let screen = rendered_in(&mut app, area);
 
     assert!(screen.contains("explorer.down"), "{screen}");
     assert!(
@@ -180,16 +171,7 @@ fn a_cramped_panel_reports_what_it_could_not_show() {
         width: 80,
         height: 12,
     };
-    let mut buf = Buffer::empty(area);
-    app.render(area, &mut buf);
-    let screen = (0..area.height)
-        .map(|y| {
-            (0..area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let screen = rendered_in(&mut app, area);
 
     assert!(
         screen.contains("more — run recon --print-keymap to read them all"),
@@ -199,20 +181,9 @@ fn a_cramped_panel_reports_what_it_could_not_show() {
 
 /// The screen as rows of text, for the panel tests below.
 fn warning_screen(app: &mut App<'_>, width: u16, height: u16) -> Vec<String> {
-    let area = Rect {
-        x: 0,
-        y: 0,
-        width,
-        height,
-    };
-    let mut buf = Buffer::empty(area);
-    app.render(area, &mut buf);
-    (0..area.height)
-        .map(|y| {
-            (0..area.width)
-                .map(|x| buf[(x, y)].symbol())
-                .collect::<String>()
-        })
+    rendered_in(app, Rect::new(0, 0, width, height))
+        .lines()
+        .map(String::from)
         .collect()
 }
 
