@@ -107,6 +107,15 @@ pub(crate) enum Problem {
         remaining: Vec<String>,
         lost_in: Vec<Scope>,
     },
+    /// A written line binds a plain character in a text-field scope (#363).
+    /// A warning: the binding works, but the character it holds can no
+    /// longer be typed into the field, and no default or rival ever made a
+    /// claim on the key, so no other pass could see the loss.
+    StealsTyping {
+        scope: Scope,
+        action: ActionId,
+        keys: Vec<String>,
+    },
 }
 
 /// `scope` or `scopes`, to agree with how many are named.
@@ -270,6 +279,22 @@ impl fmt::Display for Problem {
                         loser.name(),
                     )
                 }
+            }
+            Self::StealsTyping {
+                scope,
+                action,
+                keys,
+            } => {
+                let listed = join_and(keys);
+                write!(
+                    f,
+                    "'{}' binds {listed} in the {} scope. Plain keys are typed into \
+                     prompt and pattern fields, so they cannot be typed there. Give \
+                     '{}' a Ctrl or Alt combination, a named key, or [] for none.",
+                    action.name(),
+                    scope.name(),
+                    action.name(),
+                )
             }
         }
     }
@@ -516,6 +541,47 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
         // and `no_default_key_is_in_both_global_and_a_pane` pins.
     }
 
+    // Pass three (#363): plain characters in the two text-field scopes.
+    //
+    // `Prompt` and `FilterEditor` take every key while they are open, but a
+    // key the map does not claim falls through to the field: plain characters
+    // are typed into the pattern. A written binding on a plain character
+    // therefore makes that character untypeable, and no other pass sees a
+    // contest — the key displaces no default and meets no rival. The claim is
+    // the field's; saying so is the whole warning. No eviction: the binding
+    // works as written, and unbinding it is the user's choice to make.
+    //
+    // A written line that restakes a key the action already holds there is
+    // exempt. The field gave that key up when the default was built; the
+    // line changes nothing to say, the same rule that makes an action
+    // replacing its own keys no `Problem`.
+    let defaults = Keymap::default();
+    for (scope, label, action) in &built.entries {
+        if !matches!(scope, Scope::Prompt | Scope::FilterEditor) || !written.contains(action) {
+            continue;
+        }
+        let own: Vec<Chord> = defaults
+            .entries
+            .iter()
+            .filter(|(s, _, a)| s == scope && a == action)
+            .flat_map(|(_, own_label, _)| own_label.chords().iter().copied())
+            .collect();
+        let keys: Vec<String> = label
+            .chords()
+            .iter()
+            .copied()
+            .filter(|chord| chord.is_plain_printable() && !own.contains(chord))
+            .map(|chord| format!("'{}'", chord.label()))
+            .collect();
+        if !keys.is_empty() {
+            report.warnings.push(Problem::StealsTyping {
+                scope: *scope,
+                action: *action,
+                keys,
+            });
+        }
+    }
+
     widen_evictions(built, &mut report);
     fill_scopes(&mut report);
     fill_remaining(built, &mut report);
@@ -749,6 +815,64 @@ mod tests {
     fn unbinding_an_action_is_not_a_warning() {
         let report = report(&[("global.quit", &[])]);
         assert_eq!(report, Report::default(), "an empty list is deliberate");
+    }
+
+    #[test]
+    fn a_plain_prompt_binding_warns_that_it_cannot_be_typed() {
+        // #363: 'k' in the prompt scope displaces no default, so nothing
+        // else in the check ever looks at it — yet a pattern field can no
+        // longer receive the character.
+        let report = report(&[("prompt.history.prev", &["k"])]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.warnings.len(), 1);
+        let text = report.warnings[0].to_string();
+        assert!(text.contains("prompt.history.prev"), "{text}");
+        assert!(text.contains("'k'"), "{text}");
+        assert!(text.contains("prompt"), "{text}");
+    }
+
+    #[test]
+    fn a_plain_filter_editor_binding_warns_that_it_cannot_be_typed() {
+        let report = report(&[("filtereditor.mark.match", &["x"])]);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(report.warnings.len(), 1);
+        let text = report.warnings[0].to_string();
+        assert!(text.contains("filtereditor.mark.match"), "{text}");
+        assert!(text.contains("'x'"), "{text}");
+    }
+
+    #[test]
+    fn a_control_binding_in_a_text_scope_says_nothing() {
+        // Ctrl keys are dispatched as commands everywhere and are never
+        // typed into a field.
+        let report = report(&[("prompt.history.prev", &["Ctrl-k"])]);
+        assert_eq!(report.warnings, vec![]);
+    }
+
+    #[test]
+    fn a_named_binding_in_a_text_scope_says_nothing() {
+        // 'F9' names no character a field could have received.
+        let report = report(&[("prompt.history.prev", &["F9"])]);
+        assert_eq!(report.warnings, vec![]);
+    }
+
+    #[test]
+    fn rewriting_a_default_printable_key_says_nothing() {
+        // '+' is filtereditor.mark.match's own default there. Writing it
+        // back changes nothing, so there is nothing new to say — the same
+        // rule `replacing_an_actions_own_keys_is_not_a_collision` applies.
+        let report = report(&[("filtereditor.mark.match", &["+"])]);
+        assert_eq!(report.warnings, vec![]);
+    }
+
+    #[test]
+    fn a_range_of_plain_keys_warns_once_naming_each_key() {
+        let report = report(&[("prompt.history.prev", &["a-c"])]);
+        assert_eq!(report.warnings.len(), 1);
+        let text = report.warnings[0].to_string();
+        for key in ["'a'", "'b'", "'c'"] {
+            assert!(text.contains(key), "{text}");
+        }
     }
 
     #[test]

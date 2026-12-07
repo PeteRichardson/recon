@@ -213,6 +213,16 @@ impl Chord {
     pub(crate) fn matches(self, key: super::Key) -> bool {
         self.ctrl == key.ctrl && self.alt == key.alt && code_of(key.code) == Some(self.code)
     }
+
+    /// Whether a text field would receive this key as typing: a printable
+    /// character with no modifier held. `space` counts — a field receives it
+    /// like any other character. A `Ctrl` or `Alt` combination is dispatched
+    /// as a command everywhere and never typed, and a named key (`Enter`,
+    /// `F9`) names no character at all.
+    #[must_use]
+    pub(crate) fn is_plain_printable(self) -> bool {
+        !self.ctrl && !self.alt && matches!(self.code, Code::Char(c) if !c.is_control())
+    }
 }
 
 /// The grammar's name for a `KeyCode`, or `None` for a key it has no
