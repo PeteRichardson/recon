@@ -1093,7 +1093,7 @@ fn config_file_name(path: Option<&PathBuf>) -> String {
 /// within three edits, or when there are none, the same action in another
 /// scope — `view.up` for `global.up`. Empty when nothing is near; a far
 /// guess is worse than none.
-fn nearest<'a>(name: &str, known: &'a [String]) -> Vec<&'a str> {
+pub(crate) fn nearest<'a>(name: &str, known: &'a [String]) -> Vec<&'a str> {
     let action = |full: &str| full.rsplit('.').next().unwrap_or(full).to_string();
     let wanted = action(name);
     let scored = known
