@@ -12,7 +12,8 @@
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 
-use crate::commands::{Argument, Command};
+use crate::commands::Argument;
+use crate::filter::Sense;
 use crate::keymap::ActionId;
 
 /// One tour file, parsed and validated.
@@ -86,6 +87,9 @@ pub(crate) fn parse(text: &str) -> Result<Tour, TourError> {
     let demo = raw.demo;
 
     let mut problems = Vec::new();
+    if demo.acts.is_empty() {
+        problems.push("the tour has no acts".to_string());
+    }
     for (index, act) in demo.acts.iter().enumerate() {
         for step in &act.steps {
             if let Some(problem) = step_problem(index + 1, step) {
@@ -147,8 +151,22 @@ fn step_problem(act: usize, step: &str) -> Option<String> {
         }
         return Some(problem);
     };
+    // The three add-a-filter actions take their pattern as the step's
+    // text: the player commits the prompt's value directly, it never
+    // synthesises keystrokes (#672). A step without the pattern would run
+    // the action the way its key does and open the prompt mid-run, which
+    // a step must not do, so it is refused here.
+    if filter_sense(command.action()).is_some() {
+        return if argument.is_empty() {
+            Some(format!(
+                "act {act}, step {step:?}: {name} takes a filter pattern"
+            ))
+        } else {
+            None
+        };
+    }
     if command.argument == Argument::None {
-        if argument.is_empty() || adds_a_filter(command) {
+        if argument.is_empty() {
             return None;
         }
         return Some(format!(
@@ -168,16 +186,19 @@ fn step_problem(act: usize, step: &str) -> Option<String> {
     None
 }
 
-/// Whether the action adds a filter of a sense to the scratch set. Its key
-/// opens a prompt, and a step gives the pattern as text: the player commits
-/// the prompt's value directly, it never synthesises keystrokes (#672). In
-/// the palette the same name takes no argument — the argument here is the
-/// design's `filters.include ERROR`, not the palette's.
-fn adds_a_filter(command: &Command) -> bool {
-    matches!(
-        command.action(),
-        Some(ActionId::FiltersInclude | ActionId::FiltersExclude | ActionId::FiltersContext)
-    )
+/// The sense of the filter a command adds, when it is one of the three
+/// add-a-filter actions — `filters.include`, `filters.exclude`,
+/// `filters.context` — and `None` for every other command, including one
+/// no key runs. The loader and the player (#672) both ask it, so a new
+/// filter sense is added in one place: their steps must not disagree about
+/// which ones commit a pattern.
+pub(crate) fn filter_sense(action: Option<ActionId>) -> Option<Sense> {
+    Some(match action? {
+        ActionId::FiltersInclude => Sense::Include,
+        ActionId::FiltersExclude => Sense::Exclude,
+        ActionId::FiltersContext => Sense::Context,
+        _ => return None,
+    })
 }
 
 /// Every name a step may carry: the palette's commands, by each of their
@@ -311,6 +332,34 @@ steps = ["{step}"]
             message.contains("filters.excludee ERROR"),
             "names the step: {message}"
         );
+    }
+
+    #[test]
+    fn demo_a_filter_step_without_a_pattern_fails() {
+        let err = parse(&demo_tour("filters.include")).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("filter pattern"),
+            "names what is missing: {message}"
+        );
+    }
+
+    /// A tour whose acts list is empty, which `acts = []` makes valid TOML.
+    #[test]
+    fn demo_a_tour_with_no_acts_fails() {
+        let toml_text = r#"
+[demo]
+name = "empty"
+title = "Empty"
+summary = "A tour with no acts."
+acts = []
+
+[demo.file]
+path = "api.log"
+text = "09:00:14 INFO  http GET /healthz 200 1ms"
+"#;
+        let err = parse(toml_text).expect_err("must refuse");
+        assert!(err.to_string().contains("no acts"), "{err}");
     }
 
     #[test]

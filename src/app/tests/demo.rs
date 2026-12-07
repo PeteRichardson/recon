@@ -46,6 +46,28 @@ steps = ["global.toggle.hide"]
 "#
 }
 
+/// A tour whose first step is a pattern the file view refuses, and whose
+/// second step would have run: a refusal must stop the act where it stands.
+fn refused_step_tour() -> &'static str {
+    r#"
+[demo]
+name    = "refused"
+title   = "A refused step"
+summary = "A step whose pattern cannot compile."
+
+[demo.file]
+path = "api.log"
+text = """
+09:00:14 INFO  http GET /healthz 200 1ms
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+"""
+
+[[demo.acts]]
+caption = "One step refused, one that would run."
+steps = ["filters.include [", "filters.include ERROR"]
+"#
+}
+
 /// A tour whose acts carry two steps each: enough for a run to be caught
 /// mid-act and skipped.
 fn two_step_tour() -> &'static str {
@@ -180,6 +202,41 @@ fn a_key_during_a_run_skips_to_the_end_of_the_act() {
     assert_eq!(filters_on(&run.app), 2, "the act's rest ran at once");
     assert!(!run.demo().is_running(), "the tour freezes at the boundary");
     assert!(run.demo().act_done());
+}
+
+/// A refused step stops the act (review of #678): its error reaches the
+/// status row as the palette shows one, and the steps after it do not run
+/// on top of the state the refusal left broken.
+#[test]
+fn a_refused_step_stops_the_act() {
+    let mut run = TourRun::start("demo_refused_step", refused_step_tour());
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 0, "the step after ran anyway");
+    assert!(run.demo().act_done(), "the act halts at its boundary");
+    let status = status_line(&mut run.app);
+    assert!(
+        status.contains(INVALID_PATTERN),
+        "the refusal is reported: {status}"
+    );
+}
+
+/// The tour's clock runs only in a plain running session (review of
+/// #678): not while `q` finishes the work `--emit` needs, and not behind
+/// the warnings panel.
+#[test]
+fn the_clock_stops_while_a_modal_owns_the_screen() {
+    let mut run = TourRun::start("demo_clock", two_step_tour());
+    run.app.demo_mut().expect("a demo").begin();
+
+    run.app.state = AppState::Finishing;
+    assert!(!run.app.demo_tick(), "a step ran while q was finishing");
+
+    run.app.state = AppState::Running;
+    run.app.warnings_open = true;
+    assert!(!run.app.demo_tick(), "a step ran behind the warnings panel");
+
+    run.app.warnings_open = false;
+    assert!(run.app.demo_tick(), "the clock runs again");
 }
 
 /// Steps run one at a time as their pause elapses: a tick after the
