@@ -2,9 +2,10 @@
 //! on quit, written to a file while the session goes on.
 //!
 //! Over a file the view holds only a preview of, the rest is read on a
-//! thread into a spool, as `q` reads it (#351), and the same thread writes
-//! the file only when the read is done: a cancel or a read error leaves no
-//! part of a file.
+//! thread into a spool, as `q` reads it (#351). The thread writes the
+//! result to a file beside the target, never to the target itself:
+//! `poll_write` renames it into place only while the write is still
+//! running, so a cancel or a read error leaves no part of a file (#648).
 
 use super::App;
 use super::finish::{LinesJob, Streamed};
@@ -13,12 +14,16 @@ use crate::keymap::ActionId;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The read `:w` started over a preview, while it runs.
 #[derive(Debug)]
 pub(super) struct Writing {
     /// The file the thread writes when the read is done.
     path: PathBuf,
+    /// Whether `w!` was asked for: the rename that places the thread's
+    /// output refuses a target that appeared while the read ran, unless so.
+    replace: bool,
     job: LinesJob,
     /// The progress the status row shows, to draw again only when it moves.
     shown: String,
@@ -58,14 +63,30 @@ impl App<'_> {
         if self.lines_need_finishing() {
             let target = path.clone();
             let job = self.start_lines_job(move |mut streamed: Streamed| {
-                let mut out = BufWriter::new(create(&target, replace)?);
-                streamed.copy_to(&mut out)?;
-                out.flush()?;
-                Ok(streamed)
+                // The thread never makes the target: it writes a file beside
+                // it, and `poll_write` renames that into place only while the
+                // write is still running (#648). A cancel takes the job before
+                // the answer is read, and the answer's `Drop` removes the
+                // file — so "stopped; nothing written" stays true whatever
+                // the read had reached when the Esc landed.
+                let temp = temp_path_for(&target);
+                let mut out = match create(&temp, replace) {
+                    Ok(file) => BufWriter::new(file),
+                    Err(err) => return Err(err),
+                };
+                match streamed.copy_to(&mut out).and_then(|()| out.flush()) {
+                    Ok(()) => Ok(streamed.with_artifact(temp)),
+                    Err(err) => {
+                        drop(out);
+                        let _ = std::fs::remove_file(&temp);
+                        Err(err)
+                    }
+                }
             });
             self.writing = Some(Writing {
                 shown: job.progress(),
                 path,
+                replace,
                 job,
             });
             return Ok(());
@@ -100,9 +121,36 @@ impl App<'_> {
             writing.shown = progress;
             return moved;
         };
-        let path = self.writing.take().expect("checked above").path;
+        let Writing { path, replace, .. } = self.writing.take().expect("checked above");
         match result {
-            Ok(Some(streamed)) => self.report_written(streamed.emitted(), &path),
+            Ok(Some(mut streamed)) => {
+                // The thread's file becomes the target only now, with the
+                // write still alive: a cancel would have taken `writing`
+                // before this ran, and the answer's `Drop` would have
+                // removed the file instead.
+                let placed = match streamed
+                    .take_artifact()
+                    .expect("a :w answer always carries its output file")
+                {
+                    // `w` refused a target that existed at the start; one
+                    // appeared while the read ran, so the rename must not
+                    // replace it either.
+                    temp if replace || !path.exists() => std::fs::rename(&temp, &path),
+                    temp => {
+                        let _ = std::fs::remove_file(&temp);
+                        Err(io::Error::new(
+                            io::ErrorKind::AlreadyExists,
+                            "the file exists; w! replaces it",
+                        ))
+                    }
+                };
+                match placed {
+                    Ok(()) => self.report_written(streamed.emitted(), &path),
+                    Err(err) => {
+                        self.report(&format!("w: cannot write {}: {err}", path.display()), true);
+                    }
+                }
+            }
             // A cancel takes `writing` before the thread answers.
             Ok(None) => {}
             Err(err) => self.report(&format!("w: cannot write {}: {err}", path.display()), true),
@@ -147,4 +195,14 @@ fn create(path: &Path, replace: bool) -> io::Result<File> {
         options.create_new(true);
     }
     options.open(path)
+}
+
+/// A name for the thread's output file, beside the target it will become:
+/// the target's own name, then the process id and a per-process counter,
+/// so two runs — or a crashed run's leftover — cannot share one (#648).
+fn temp_path_for(target: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    target.with_file_name(format!("{name}.recon-{}-{n}.tmp", std::process::id()))
 }

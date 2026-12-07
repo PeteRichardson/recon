@@ -207,3 +207,45 @@ fn esc_stops_the_read_and_a_second_w_waits_for_it() {
     assert!(!app.explorer.dir().join("out.txt").exists());
     assert!(!app.explorer.dir().join("other.txt").exists());
 }
+
+/// An Esc that lands after the read ended still leaves no file (#648). The
+/// read of a preview-plus-a-hundred-lines file ends in milliseconds, but
+/// the write step behind it runs whatever the cancel flag says: without
+/// the sleep the Esc can land while the read still runs, which is the case
+/// the flag already covered; with it, the Esc lands on a finished read and
+/// the file the thread makes must go with the cancel, not stay on disk.
+#[test]
+fn an_esc_after_the_read_ended_leaves_no_file() {
+    let mut app = app_over_a_large_file("write_cancel_after_read");
+    run(&mut app, "w out.txt");
+
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+
+    key(&mut app, KeyCode::Esc);
+
+    assert!(app.writing.is_none(), "Esc did not stop the read");
+    assert_eq!(status(&app), Some("w: stopped; nothing written"));
+    assert!(!app.explorer.dir().join("out.txt").exists());
+
+    // The thread may still be in its write step when the Esc lands, so the
+    // folder is checked until it holds what the cancel promised: only the
+    // fixture. A half-written output left beside the target fails here.
+    let dir = app.explorer.dir();
+    let start = std::time::Instant::now();
+    let strays = loop {
+        let found: Vec<String> = fs::read_dir(dir)
+            .expect("the folder is readable")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "big.log")
+            .collect();
+        if !found.is_empty() || start.elapsed() > std::time::Duration::from_secs(5) {
+            break found;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(
+        strays.is_empty(),
+        "the cancel left files behind: {strays:?}"
+    );
+}

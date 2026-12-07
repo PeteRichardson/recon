@@ -52,9 +52,20 @@ pub(super) struct LinesJob {
 /// A file read to its end, with its visible lines in a spool.
 #[derive(Debug)]
 pub(super) struct Streamed {
-    spool: std::fs::File,
+    /// The spool, taken once by whoever prints or writes it. An `Option`
+    /// because `Streamed` implements `Drop` (#648), and a `Drop` type
+    /// cannot be moved out of field by field: the exit path takes the
+    /// spool instead.
+    spool: Option<std::fs::File>,
     emitted: usize,
     interesting: usize,
+    /// A finished output file that has not been placed yet: `:w`'s `then`
+    /// step writes beside the target and hands the path here, and
+    /// `poll_write` renames it into place. A cancel takes the job before
+    /// the answer is read, so the answer — this struct and the path in it
+    /// — can be dropped unread; the `Drop` below removes the file, which
+    /// is what keeps "nothing written" true (#648).
+    artifact: Option<PathBuf>,
 }
 
 impl App<'_> {
@@ -217,9 +228,12 @@ impl App<'_> {
     /// The session's result from the reading thread's.
     fn streamed_exit(&self, path: &Path, result: io::Result<Option<Streamed>>) -> emit::Exit {
         match result {
-            Ok(Some(streamed)) => emit::Exit::Spooled {
+            Ok(Some(mut streamed)) => emit::Exit::Spooled {
                 summary: self.lines_summary(streamed.emitted, streamed.interesting),
-                spool: streamed.spool,
+                spool: streamed
+                    .spool
+                    .take()
+                    .expect("the spool is handed over once"),
             },
             // Only a cancel stops the thread early, and a cancel ends the
             // session before its answer is read.
@@ -238,12 +252,37 @@ impl App<'_> {
 impl Streamed {
     /// Copy the visible lines to `out`, as `q` prints them.
     pub(super) fn copy_to(&mut self, out: &mut impl Write) -> io::Result<()> {
-        emit::write_spool(&mut self.spool, out)
+        emit::write_spool(self.spool.as_mut().expect("the spool is read once"), out)
     }
 
     /// How many lines the spool holds.
     pub(super) fn emitted(&self) -> usize {
         self.emitted
+    }
+
+    /// Attach the output file the `then` step made, for whoever reads the
+    /// answer to place — or, when the answer is dropped unread, remove.
+    pub(super) fn with_artifact(mut self, path: PathBuf) -> Self {
+        self.artifact = Some(path);
+        self
+    }
+
+    /// Take the artifact out, once the caller has placed or removed it.
+    pub(super) fn take_artifact(&mut self) -> Option<PathBuf> {
+        self.artifact.take()
+    }
+}
+
+impl Drop for Streamed {
+    fn drop(&mut self) {
+        // A canceled write's answer is dropped without ever being read: the
+        // `Writing` went with the cancel, and the thread's result now has
+        // nowhere to go. The artifact is the output made beside the target
+        // — removing it here is what keeps "nothing written" true whatever
+        // the thread had reached when the cancel landed (#648).
+        if let Some(path) = &self.artifact {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -380,9 +419,10 @@ pub(super) fn stream(
     }
     let spool = out.into_inner().map_err(io::IntoInnerError::into_error)?;
     Ok(Some(Streamed {
-        spool,
+        spool: Some(spool),
         emitted,
         interesting,
+        artifact: None,
     }))
 }
 
@@ -419,8 +459,9 @@ mod tests {
             .expect("readable")
             .expect("not cancelled");
         let mut text = String::new();
-        streamed.spool.seek(SeekFrom::Start(0)).expect("seek");
-        streamed.spool.read_to_string(&mut text).expect("utf-8");
+        let spool = streamed.spool.as_mut().expect("the spool is there");
+        spool.seek(SeekFrom::Start(0)).expect("seek");
+        spool.read_to_string(&mut text).expect("utf-8");
         assert_eq!(text, "2\tb\n3\thit\n4\tc\n");
         assert_eq!((streamed.emitted, streamed.interesting), (3, 1));
     }
