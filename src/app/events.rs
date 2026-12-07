@@ -22,7 +22,10 @@ impl App<'_> {
     pub(super) fn handle_events(&mut self) -> Result<bool> {
         // Here rather than in `handle_event`: an editor exits on its own
         // schedule, so nothing the user does is guaranteed to arrive after it.
-        let drained = self.drain_editor_outcomes()
+        // The tour's clock first: a step that ran is a change like any
+        // other drain's, and the loop draws it (#672).
+        let drained = self.demo_tick()
+            | self.drain_editor_outcomes()
             | self.drain_scan_results()
             | self.drain_views()
             | self.poll_stamps()
@@ -145,6 +148,22 @@ impl App<'_> {
             if matches!(event, event::Event::Key(_)) {
                 self.warnings_open = false;
             }
+            return;
+        }
+
+        // A key during a tour run skips to the end of the act (#672): the
+        // act's rest runs at once and the screen stops where the pace
+        // would have stopped it, instead of the key doing its own work
+        // mid-replay. At the boundary the tour's controls take the key
+        // (#673); until they land, the keys fall through to the normal
+        // dispatch below.
+        if self
+            .demo
+            .as_ref()
+            .is_some_and(super::demo::Player::is_running)
+            && matches!(event, event::Event::Key(_))
+        {
+            self.demo_skip_to_end_of_act();
             return;
         }
 

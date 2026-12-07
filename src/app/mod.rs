@@ -7,6 +7,7 @@
 
 mod actions;
 mod collect;
+mod demo;
 mod events;
 mod files_from;
 mod filter_editor;
@@ -380,6 +381,8 @@ pub struct App<'a> {
     opened: u64,
     /// Scan answers the explorer took, for the shutdown summary.
     scanned: u64,
+    /// The tour being replayed, when demo mode is on (#672).
+    demo: Option<demo::Player>,
 }
 
 /// Where the file view's jobs run: worker threads, or the caller's own
@@ -562,6 +565,7 @@ impl App<'_> {
             links: None,
             opened: 0,
             scanned: 0,
+            demo: None,
         };
         // `--hide`: on the document before `sync_document`, which carries
         // the mode across into the document it builds for the loaded file.
