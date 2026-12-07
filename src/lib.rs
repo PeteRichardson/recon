@@ -48,6 +48,10 @@ pub mod stdin;
 mod syntax;
 pub mod terminal_name;
 mod toml_fmt;
+// The loader has no caller until the player and the CLI land (#672, #674);
+// until then only its tests drive it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod tours;
 pub mod views;
 pub mod visible;
 mod widgets;
