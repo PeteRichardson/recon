@@ -584,6 +584,7 @@ fn message<'a>(app: &'a App<'_>) -> Option<&'a str> {
 
 mod ampersand;
 mod chains;
+mod demo;
 mod emit_on_quit;
 mod explorer_search;
 mod files_from;
