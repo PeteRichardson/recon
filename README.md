@@ -836,6 +836,12 @@ recon starts, and any key closes it. Each one names the action that lost a key
 and says what it still answers to. Write a line for that action, with another
 key or `[]`, and the warning goes.
 
+Another warning costs you your own typing: bind a plain character in the
+`prompt` or `filtereditor` scope, and that character can no longer be typed
+into a prompt or a pattern. `'prompt.history.prev' = 'k'` obeys as written,
+and `k` becomes impossible to type in every pattern; recon cannot know which
+character you meant to give up, so it says what the line costs and carries on.
+
 Turn the panel off with `--no-warnings`, `RECON_WARNINGS=false`, or
 `warnings = false` at the top level of `config.toml`; `--warnings` turns it
 back on for one run. The same three switches also silence the reserved-key
