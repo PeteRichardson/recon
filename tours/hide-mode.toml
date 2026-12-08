@@ -1,0 +1,55 @@
+# Tour 2 — hide mode and honest line numbers (#675), ported from the tape
+# `docs/book/tapes/sample-02-hide-mode.tape`.
+#
+# u removes the unmatched lines. The gutter keeps the file's own line
+# numbers, so a gap says lines were left out — and u again returns to the
+# exact line and scroll the viewer had. The tape opened with `--set triage`
+# from the demo config; a tour is self-contained, so the set's default
+# profile (ERROR in, the noise out) is applied as the tour's own filters.
+
+[demo]
+name    = "hide-mode"
+title   = "Hide mode and honest line numbers"
+summary = "Hide the unmatched lines; the gutter keeps the file's own numbers."
+
+[demo.file]
+path = "api.log"
+text = """
+09:00:14 INFO  http GET /healthz 200 1ms
+09:01:02 WARN  auth token near expiry user=966
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+09:01:05 ERROR http GET /orders/1674 504 502ms
+09:01:13 INFO  http GET /healthz 200 1ms
+09:02:16 DEBUG worker pool size=11 idle=0
+09:07:32 ERROR cache get order:7002 timed out after 500ms
+09:07:32 ERROR http GET /orders/6472 504 502ms
+09:07:43 INFO  http GET /healthz 200 1ms
+"""
+
+[[demo.acts]]
+caption = "A log, and the file view takes the focus."
+steps = ["global.focus.view"]
+
+[[demo.acts]]
+caption = "The triage filters: ERROR in, the noise out."
+steps = ["filters.include ERROR", "filters.exclude /healthz|DEBUG"]
+
+[[demo.acts]]
+caption = "Hide mode: only the matches stay."
+steps = ["global.toggle.hide"]
+
+[[demo.acts]]
+caption = "The bottom — the gutter still shows real line numbers."
+steps = ["view.goto.end"]
+
+[[demo.acts]]
+caption = "Step up: a jump in the numbers is a gap of hidden lines."
+steps = ["view.up", "view.up"]
+
+[[demo.acts]]
+caption = "The file comes back, on the same line."
+steps = ["global.toggle.hide"]
+
+[[demo.acts]]
+caption = "Walk on — the numbers never moved."
+steps = ["view.down", "view.down", "view.down", "view.down"]

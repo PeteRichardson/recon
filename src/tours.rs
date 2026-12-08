@@ -10,7 +10,8 @@
 //! The built-in tours are compiled into the binary with `include_str!`, so
 //! `recon --demo <name>` and `recon --list-demos` read no file on the
 //! reader's machine. [`Demo`] is a tour whose sample file has been written
-//! to a temporary directory, ready for the app to open.
+//! to a temporary directory, ready for the app to open. The three tours
+//! this build ships live in `tours/` (#675).
 //!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md`, "A step is a
 //! command, not a key" and "A tour is self-contained".
@@ -173,6 +174,20 @@ fn step_problem(act: usize, step: &str) -> Option<String> {
             None
         };
     }
+    // `global.search <pattern>` takes its pattern as the step's text too
+    // (#675): the player commits the search directly, the way a filter step
+    // commits a filter, instead of the action's key opening the `/` prompt
+    // mid-run. A step without the pattern would open that prompt, which a
+    // step must not do, so it is refused here.
+    if command.action() == Some(ActionId::GlobalSearch) {
+        return if argument.is_empty() {
+            Some(format!(
+                "act {act}, step {step:?}: {name} takes a search pattern"
+            ))
+        } else {
+            None
+        };
+    }
     // A tour runs on the reader's machine, and a step that acts on it there
     // is refused before the first act (#674).
     if let Some(problem) = hand_off_problem(act, step, command) {
@@ -263,9 +278,13 @@ fn known_step_names() -> Vec<String> {
 /// in the binary: no path to install, no config to read, no network. The
 /// file's own `[demo] name` is the name `--demo` asks for.
 ///
-/// Empty in this build. The first three tours are #675, and the first entry
-/// added here is a tour the reader can run from that commit on.
-const BUILTIN: &[&str] = &[];
+/// The first three tours are #675, ported from the sample tapes in
+/// `docs/book/tapes/`.
+const BUILTIN: &[&str] = &[
+    include_str!("../tours/filter-stack.toml"),
+    include_str!("../tours/hide-mode.toml"),
+    include_str!("../tours/search-promote.toml"),
+];
 
 /// Every tour this build ships, in the order `--list-demos` lists them.
 ///
@@ -507,6 +526,23 @@ steps = ["{step}"]
         assert_eq!(tour.acts[1].steps, ["filters.exclude /healthz"]);
     }
 
+    /// `global.search <pattern>` commits the search the way the design's
+    /// "a step is a command, not a key" fixes: the prompt's value directly,
+    /// never a synthesised `/` (#675).
+    #[test]
+    fn demo_a_search_step_loads_with_its_pattern() {
+        parse(&demo_tour("global.search timed out")).expect("the search step must load");
+    }
+
+    #[test]
+    fn demo_a_search_step_without_a_pattern_fails() {
+        let err = parse(&demo_tour("global.search")).expect_err("must refuse");
+        assert!(
+            err.to_string().contains("search pattern"),
+            "names what is missing: {err}"
+        );
+    }
+
     #[test]
     fn demo_argument_commands_load() {
         for step in [
@@ -626,25 +662,41 @@ steps = ["global.toggle.hide"]
         }
     }
 
-    /// A name this build ships no tour for finds none, and the message the
-    /// start builds from it says so. With no tours in this build, every name
-    /// is unknown.
+    /// The three tours #675 authors ship by name, each loadable with acts
+    /// and sample data of its own.
     #[test]
-    fn demo_an_unknown_name_finds_no_tour() {
-        assert!(super::builtin_named("filter-stack").is_none());
-        let err = crate::config::ConfigError::UnknownTour {
-            name: "filter-stack".to_string(),
-            known: Vec::new(),
-        };
-        let message = err.to_string();
-        assert!(message.contains("filter-stack"), "{message}");
-        assert!(message.contains("no tours"), "{message}");
+    fn demo_the_build_ships_the_first_three_tours() {
+        for name in ["filter-stack", "hide-mode", "search-promote"] {
+            let tour = super::builtin_named(name).unwrap_or_else(|| panic!("{name} must ship"));
+            assert!(!tour.acts.is_empty(), "{name} has no acts");
+            assert!(!tour.file.text.is_empty(), "{name} carries no sample data");
+        }
     }
 
+    /// A name this build ships no tour for finds none, and the message the
+    /// start builds from it says so.
     #[test]
-    fn demo_the_list_says_so_when_the_build_ships_no_tour() {
+    fn demo_an_unknown_name_finds_no_tour() {
+        assert!(super::builtin_named("no-such-tour").is_none());
+        let err = crate::config::ConfigError::UnknownTour {
+            name: "no-such-tour".to_string(),
+            known: vec!["filter-stack".to_string()],
+        };
+        let message = err.to_string();
+        assert!(message.contains("no-such-tour"), "{message}");
+        assert!(
+            message.contains("no tours") || message.contains("filter-stack"),
+            "{message}"
+        );
+    }
+
+    /// `--list-demos` names every tour the build ships.
+    #[test]
+    fn demo_the_list_names_every_tour_the_build_ships() {
         let listing = super::print_list();
-        assert!(listing.contains("no tours"), "{listing}");
+        for name in ["filter-stack", "hide-mode", "search-promote"] {
+            assert!(listing.contains(name), "the list lacks {name}: {listing}");
+        }
     }
 
     // ---- a tour's own sample file (#674) ------------------------------------

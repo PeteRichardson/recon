@@ -130,7 +130,10 @@ impl App<'_> {
     ///
     /// A pattern that will not compile is reported and changes nothing, so
     /// the prompt can stay open over an intact previous search.
-    fn apply_search(&mut self, pattern: &str) -> Result<(), regex::Error> {
+    ///
+    /// `pub(super)` because a tour's `global.search <pattern>` step (#675)
+    /// runs it directly: the prompt's value committed without the prompt.
+    pub(super) fn apply_search(&mut self, pattern: &str) -> Result<(), regex::Error> {
         let search = Search::new(pattern)?;
         self.search = Some(search);
         self.promote_truncated_preview();
