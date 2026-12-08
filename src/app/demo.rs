@@ -351,7 +351,13 @@ impl App<'_> {
             Some((sense, pattern)) => self
                 .add_filter_as(pattern, sense)
                 .map_err(|_| INVALID_PATTERN.to_string()),
-            None => self.run_command(step),
+            None => match self.search_step(step) {
+                Some("") => Err(EMPTY_PATTERN.to_string()),
+                Some(pattern) => self
+                    .apply_search(pattern)
+                    .map_err(|_| INVALID_PATTERN.to_string()),
+                None => self.run_command(step),
+            },
         }
     }
 
@@ -370,5 +376,20 @@ impl App<'_> {
         let command = crate::commands::find(crate::commands::catalog(), name)?;
         let sense = crate::tours::filter_sense(command.action())?;
         Some((sense, argument))
+    }
+
+    /// A step that names `global.search` with its pattern as text
+    /// (`global.search timed out`, #675): the search committed directly,
+    /// as the design's "a step is a command, not a key" fixes, instead of
+    /// the `/` prompt opened the way the action's key opens it. The loader
+    /// refuses these steps without a pattern for the same reason. `None`
+    /// for every other step.
+    fn search_step<'s>(&self, step: &'s str) -> Option<&'s str> {
+        use crate::keymap::ActionId;
+        let (name, argument) = step
+            .split_once(char::is_whitespace)
+            .map_or((step, ""), |(name, rest)| (name, rest.trim()));
+        let command = crate::commands::find(crate::commands::catalog(), name)?;
+        (command.action() == Some(ActionId::GlobalSearch)).then_some(argument)
     }
 }

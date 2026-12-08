@@ -90,6 +90,30 @@ steps = ["filters.exclude /healthz", "filters.include ERROR"]
 "#
 }
 
+/// A tour whose act searches for a pattern with its text, and promotes it:
+/// the search step commits the search the way a filter step commits a
+/// filter, and `p` turns it into a numbered include filter (#675).
+fn search_step_tour() -> &'static str {
+    r#"
+[demo]
+name    = "search-step"
+title   = "A search step"
+summary = "A tour that searches with a step's text."
+
+[demo.file]
+path = "api.log"
+text = """
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+09:01:12 DEBUG worker pool size=5 idle=4
+09:07:32 ERROR cache get order:7002 timed out after 500ms
+"""
+
+[[demo.acts]]
+caption = "Search, and promote."
+steps = ["global.search timed out", "global.search.promote"]
+"#
+}
+
 /// A tour running headlessly: the app is built over the tour's own sample
 /// file, and the acts are driven through the same tick the render loop
 /// uses, with the pause taken out.
@@ -102,6 +126,11 @@ impl TourRun {
     /// app on it, and start the tour.
     fn start(name: &str, text: &str) -> TourRun {
         let tour = tours::parse(text).expect("the test tour must load");
+        TourRun::start_tour(name, tour)
+    }
+
+    /// A tour already parsed — the built-in ones (#675) — run the same way.
+    fn start_tour(name: &str, tour: tours::Tour) -> TourRun {
         let file = fixture_path(name, &tour.file.text);
         let mut app = App::new(&Startup::from(Config {
             path: Some(file.display().to_string()),
@@ -170,6 +199,194 @@ fn the_tour_reaches_the_state_the_tape_shows() {
     assert_eq!(run.app.document.mode(), Mode::FilteredOnly);
     assert_eq!(view_lines(&run.app).len(), 2);
     assert_eq!(cursor_source(&run.app), 1);
+}
+
+/// `global.search <pattern>` commits the search directly (#675): the cursor
+/// lands on the first hit with nothing else changed, and the step after it
+/// promotes the search into filter 01.
+#[test]
+fn a_search_step_commits_the_search_and_promotes_it() {
+    let mut run = TourRun::start("demo_search_step", search_step_tour());
+    {
+        let player = run.app.demo_mut().expect("a demo");
+        player.pause = Duration::from_millis(1);
+        player.begin();
+    }
+    // One step at a time: after the search, the cursor is on the first hit
+    // and no filter exists yet.
+    for _ in 0..1_000 {
+        if run.app.demo_tick() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        run.app.document.mode(),
+        Mode::Dimmed,
+        "a search changes no line"
+    );
+    assert_eq!(cursor_source(&run.app), 0, "the cursor is on the first hit");
+    assert_eq!(filters_on(&run.app), 0, "a search is not a filter");
+
+    // Back to the harness's pace for the act runner.
+    run.app.demo_mut().expect("a demo").pause = Duration::ZERO;
+    run.run_act();
+    assert_eq!(
+        filters_on(&run.app),
+        1,
+        "p promoted the search into filter 01"
+    );
+}
+
+// ---- the three tours the build ships (#675) ---------------------------------
+
+// Every act of every tour the build ships has a state assertion here, as
+// the acceptance asks: each act runs to its boundary and the app state is
+// checked there, on `Config::default()` — no recon config on the machine.
+
+/// The filter-stack tour: two excludes, two includes, a row toggled and
+/// untoggled, and `!` off and back on, each act asserted at its boundary.
+#[test]
+fn the_filter_stack_tour_reaches_the_state_each_act_shows() {
+    let tour = tours::builtin_named("filter-stack").expect("the build ships it");
+    let mut run = TourRun::start_tour("demo_filter_stack_tour", tour);
+    assert_eq!(run.demo().act_count(), 8);
+
+    // Act 1: the file view takes the focus.
+    run.run_act();
+    assert_eq!(run.app.focus, Focus::View);
+    run.next_act();
+
+    // Act 2: the health checks leave the view.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 1);
+    run.next_act();
+
+    // Act 3: the DEBUG lines leave too.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 2);
+    run.next_act();
+
+    // Act 4: ERROR is included, and the rest dims.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 3);
+    assert_eq!(run.app.document.mode(), Mode::Dimmed);
+    run.next_act();
+
+    // Act 5: WARN joins in its own colour.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 4);
+    run.next_act();
+
+    // Act 6: the filter pane shows the stack.
+    run.run_act();
+    assert_eq!(run.app.focus, Focus::Filters);
+    run.next_act();
+
+    // Act 7: the first row toggled off and on — the stack stands as it was.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 4);
+    run.next_act();
+
+    // Act 8: ! off, all at once, and ! again puts them back.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 4, "! put the stack back");
+}
+
+/// The hide-mode tour: hide mode on, the bottom reached, two steps up over
+/// a gap of hidden lines, the file back on the same line, and the walk on.
+/// The sample file's own line numbers are the ones the gutter must keep:
+/// the ERROR lines are source lines 2, 3, 6 and 7.
+#[test]
+fn the_hide_mode_tour_reaches_the_state_each_act_shows() {
+    let tour = tours::builtin_named("hide-mode").expect("the build ships it");
+    let mut run = TourRun::start_tour("demo_hide_mode_tour", tour);
+    assert_eq!(run.demo().act_count(), 7);
+
+    // Act 1: the file view takes the focus.
+    run.run_act();
+    assert_eq!(run.app.focus, Focus::View);
+    run.next_act();
+
+    // Act 2: the triage filters — ERROR in, the noise out.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 2);
+    assert_eq!(run.app.document.mode(), Mode::Dimmed);
+    run.next_act();
+
+    // Act 3: hide mode — only the four ERROR lines stay.
+    run.run_act();
+    assert_eq!(run.app.document.mode(), Mode::FilteredOnly);
+    assert_eq!(view_lines(&run.app).len(), 4);
+    run.next_act();
+
+    // Act 4: the bottom, on the last visible line — source line 7.
+    run.run_act();
+    assert_eq!(cursor_source(&run.app), 7);
+    run.next_act();
+
+    // Act 5: two steps up over the gaps: visible lines 7, 6, 3 — the jump
+    // from 6 to 3 is the gap the gutter's numbers show.
+    run.run_act();
+    assert_eq!(cursor_source(&run.app), 3);
+    run.next_act();
+
+    // Act 6: the file comes back, on the same source line.
+    run.run_act();
+    assert_eq!(run.app.document.mode(), Mode::Dimmed);
+    assert_eq!(cursor_source(&run.app), 3);
+    run.next_act();
+
+    // Act 7: four steps down on the whole file — source line 7.
+    run.run_act();
+    assert_eq!(cursor_source(&run.app), 7);
+}
+
+/// The search-promote tour: the search commits, `n` and `N` step between
+/// the three hits, `p` promotes the search into filter 01, and hide mode
+/// leaves the three timeouts.
+#[test]
+fn the_search_promote_tour_reaches_the_state_each_act_shows() {
+    let tour = tours::builtin_named("search-promote").expect("the build ships it");
+    let mut run = TourRun::start_tour("demo_search_promote_tour", tour);
+    assert_eq!(run.demo().act_count(), 6);
+
+    // Act 1: the file view takes the focus.
+    run.run_act();
+    assert_eq!(run.app.focus, Focus::View);
+    run.next_act();
+
+    // Act 2: the search commits on the first hit; nothing else changed.
+    run.run_act();
+    assert_eq!(cursor_source(&run.app), 0, "the cursor is on the first hit");
+    assert_eq!(
+        run.app.document.mode(),
+        Mode::Dimmed,
+        "a search changes no line"
+    );
+    assert_eq!(filters_on(&run.app), 0, "a search is not a filter");
+    run.next_act();
+
+    // Act 3: n to the second hit, n to the third, N back to the second —
+    // source lines 0, 3 and 5 are the hits.
+    run.run_act();
+    assert_eq!(cursor_source(&run.app), 3);
+    run.next_act();
+
+    // Act 4: p promotes the search into filter 01.
+    run.run_act();
+    assert_eq!(filters_on(&run.app), 1);
+    run.next_act();
+
+    // Act 5: the filter pane shows it.
+    run.run_act();
+    assert_eq!(run.app.focus, Focus::Filters);
+    run.next_act();
+
+    // Act 6: hide mode — only the three timeouts remain.
+    run.run_act();
+    assert_eq!(run.app.document.mode(), Mode::FilteredOnly);
+    assert_eq!(view_lines(&run.app).len(), 3);
 }
 
 /// A started tour stands frozen before its first act: no step has run,

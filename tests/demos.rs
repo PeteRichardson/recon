@@ -40,9 +40,8 @@ fn recon(home: &Path, args: &[&str]) -> Output {
         .expect("run recon")
 }
 
-/// `--list-demos` prints the tours and exits 0. This build ships none, so
-/// the line it prints says so; #675 authors the first three, and this test
-/// then reads as the shape rather than the count.
+/// `--list-demos` prints the tours and exits 0: the three #675 authored,
+/// each by name with its title, on a machine whose config is broken.
 #[test]
 fn list_demos_names_what_the_build_ships_and_exits() {
     let home = broken_config_home("list");
@@ -53,10 +52,9 @@ fn list_demos_names_what_the_build_ships_and_exits() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stdout.contains("no tours") || stdout.contains("recon-demo"),
-        "the list says what it ships: {stdout}"
-    );
+    for name in ["filter-stack", "hide-mode", "search-promote"] {
+        assert!(stdout.contains(name), "the list names {name}: {stdout}");
+    }
 }
 
 /// A flag a tour cannot honour is refused before any file is read, with the
@@ -89,7 +87,10 @@ fn an_unknown_tour_names_what_the_build_ships() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("no-such-tour"), "{stderr}");
-    assert!(stderr.contains("no tours"), "says what it ships: {stderr}");
+    assert!(
+        stderr.contains("filter-stack"),
+        "says what it ships: {stderr}"
+    );
 }
 
 /// The two are one question — what tours are there, and run one — so they

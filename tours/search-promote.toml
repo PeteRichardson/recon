@@ -1,0 +1,48 @@
+# Tour 3 — a search is a motion, and p promotes it (#675), ported from the
+# tape `docs/book/tapes/sample-03-search-promote.tape`.
+#
+# / finds a pattern among the visible lines and moves the cursor to the
+# first hit, like / in vim. No line changes. n steps between hits. When a
+# search is the pattern you want to keep, p turns it into a numbered
+# include filter — a filter set built by trying patterns, not retyping.
+
+[demo]
+name    = "search-promote"
+title   = "A search is a motion, and p promotes it"
+summary = "Search the lines, step between the hits, and turn one into a filter."
+
+[demo.file]
+path = "api.log"
+text = """
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+09:01:05 ERROR http GET /orders/1674 504 502ms
+09:01:12 DEBUG worker pool size=5 idle=4
+09:07:32 ERROR cache get order:7002 timed out after 500ms
+09:07:32 ERROR http GET /orders/6472 504 502ms
+09:11:43 ERROR cache get order:6282 timed out after 500ms
+09:11:43 ERROR http GET /orders/6462 504 502ms
+"""
+
+[[demo.acts]]
+caption = "A log with timeouts in it — the file view takes the focus."
+steps = ["global.focus.view"]
+
+[[demo.acts]]
+caption = "/timed out — the cursor goes to the first hit; nothing changes."
+steps = ["global.search timed out"]
+
+[[demo.acts]]
+caption = "n steps between the hits, and N back to the one before."
+steps = ["hit.next", "hit.next", "hit.prev"]
+
+[[demo.acts]]
+caption = "p promotes the search into filter 01."
+steps = ["global.search.promote"]
+
+[[demo.acts]]
+caption = "The filter pane: filter 01, in its own colour."
+steps = ["global.focus.filters"]
+
+[[demo.acts]]
+caption = "Hide mode — only the timeouts remain."
+steps = ["global.toggle.hide"]

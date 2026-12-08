@@ -1,0 +1,56 @@
+# Tour 1 — the filter stack (#675), ported from the tape
+# `docs/book/tapes/sample-01-filter-stack.tape`.
+#
+# The stack is the reason recon exists: include, include, exclude, each on
+# its own row, each toggled alone. The tour ends with ! bringing the whole
+# file back without losing the work.
+
+[demo]
+name    = "filter-stack"
+title   = "The filter stack"
+summary = "Exclude the noise, include what matters, toggle a row, and ! brings them all back."
+
+[demo.file]
+path = "api.log"
+text = """
+09:00:09 DEBUG worker pool size=5 idle=4
+09:00:14 INFO  http GET /healthz 200 1ms
+09:00:27 INFO  http GET /healthz 200 1ms
+09:01:02 WARN  auth token near expiry user=966
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+09:01:05 ERROR http GET /orders/1674 504 502ms
+09:01:13 INFO  http GET /healthz 200 1ms
+09:02:16 DEBUG worker pool size=11 idle=0
+"""
+
+[[demo.acts]]
+caption = "A log with one problem in it — the file view takes the focus."
+steps = ["global.focus.view"]
+
+[[demo.acts]]
+caption = "Exclude the health checks."
+steps = ["filters.exclude /healthz"]
+
+[[demo.acts]]
+caption = "Exclude the DEBUG lines."
+steps = ["filters.exclude DEBUG"]
+
+[[demo.acts]]
+caption = "Include ERROR — the rest dims."
+steps = ["filters.include ERROR"]
+
+[[demo.acts]]
+caption = "Include WARN — a second colour."
+steps = ["filters.include WARN"]
+
+[[demo.acts]]
+caption = "The filter pane: every filter is a row."
+steps = ["global.focus.filters"]
+
+[[demo.acts]]
+caption = "Enter on the first row: that filter off, and on again."
+steps = ["global.filters.toggle 1", "global.filters.toggle 1"]
+
+[[demo.acts]]
+caption = "! — off, all at once, and ! again puts them back."
+steps = ["global.filters.disable", "global.filters.disable"]
