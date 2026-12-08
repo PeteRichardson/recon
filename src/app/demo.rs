@@ -140,6 +140,17 @@ impl Player {
         self.tour.acts.get(self.act).map(|act| act.caption.as_str())
     }
 
+    /// The next act's words for the frozen row's preview (#683): its keys
+    /// when it carries them, its caption when it does not, and `None` at
+    /// the last act, where there is no next.
+    pub(super) fn next_act_preview(&self) -> Option<&str> {
+        let next = self.tour.acts.get(self.act + 1)?;
+        match next.keys.as_deref() {
+            Some(keys) if !keys.trim().is_empty() => Some(keys),
+            _ => Some(next.caption.as_str()),
+        }
+    }
+
     /// Whether an act is mid-run: a key now skips to the end of it (#672).
     pub(super) const fn is_running(&self) -> bool {
         self.due.is_some()

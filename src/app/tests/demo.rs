@@ -462,10 +462,10 @@ fn a_refused_step_stops_the_act() {
     run.run_act();
     assert_eq!(filters_on(&run.app), 0, "the step after ran anyway");
     assert!(run.demo().act_done(), "the act halts at its boundary");
-    let status = status_line(&mut run.app);
+    let lines = status_lines(&mut run.app);
     assert!(
-        status.contains(INVALID_PATTERN),
-        "the refusal is reported: {status}"
+        lines.iter().any(|line| line.contains(INVALID_PATTERN)),
+        "the refusal is reported: {lines:?}"
     );
 }
 
@@ -606,29 +606,86 @@ fn q_leaves_the_session_emitting_nothing() {
 }
 
 /// The status row while a tour runs is the tour's own: the controls with
-/// the act count; while the tour is frozen, the act's caption (#673).
+/// the act count; while the tour is frozen, the act's caption (#673) — and
+/// the tour takes two rows (#683): the caption above, and the count, the
+/// next act's preview and the controls below.
 #[test]
 fn the_status_row_shows_the_controls_while_running_and_the_caption_while_frozen() {
     let mut run = TourRun::start("demo_status_row", two_step_tour());
 
-    // Frozen before the first act: the act's caption is on the row.
-    let status = status_line(&mut run.app);
+    // Frozen before the first act: the caption is the first row, and the
+    // second row carries the count, the way on, and the controls (#683).
+    let lines = status_lines(&mut run.app);
+    assert_eq!(lines.len(), 2, "a tour takes two status rows: {lines:?}");
     assert!(
-        status.contains("Two filters in one act."),
-        "the caption is not on the row: {status}"
+        lines[0].contains("Two filters in one act."),
+        "the caption is not on the row: {}",
+        lines[0]
     );
+    assert!(lines[1].contains("act 1/1"), "{}", lines[1]);
+    assert!(lines[1].contains("the tour is done"), "{}", lines[1]);
+    assert!(lines[1].contains("back"), "{}", lines[1]);
+    assert!(lines[1].contains("quit"), "{}", lines[1]);
 
-    // Mid-run: the controls, generated from the keymap in force.
+    // Mid-run: the controls, generated from the keymap in force, on the
+    // second row under the caption.
     {
         let player = run.app.demo_mut().expect("a demo");
         player.begin();
     }
-    let status = status_line(&mut run.app);
-    assert!(status.contains("DEMO two-step"), "{status}");
-    assert!(status.contains("act 1/1"), "{status}");
-    assert!(status.contains("Enter next"), "{status}");
-    assert!(status.contains("h back"), "{status}");
-    assert!(status.contains("q quit"), "{status}");
+    let lines = status_lines(&mut run.app);
+    assert!(lines[1].contains("DEMO two-step"), "{}", lines[1]);
+    assert!(lines[1].contains("act 1/1"), "{}", lines[1]);
+    assert!(lines[1].contains("Enter next"), "{}", lines[1]);
+    assert!(lines[1].contains("h back"), "{}", lines[1]);
+    assert!(lines[1].contains("q quit"), "{}", lines[1]);
+}
+
+/// The frozen row's preview is the next act's keys when it carries them,
+/// and its caption when it does not (#683).
+#[test]
+fn the_frozen_row_previews_the_next_acts_keys_or_caption() {
+    // The design's tour has no keys: the preview is the next caption.
+    let mut run = TourRun::start("demo_preview_caption", design_tour());
+    let lines = status_lines(&mut run.app);
+    assert!(
+        lines[1].contains("next: Exclude the health checks."),
+        "the caption previews the next act: {}",
+        lines[1]
+    );
+
+    // An act with keys: its keys are the preview, not its caption.
+    let text = r#"
+[demo]
+name    = "preview-keys"
+title   = "A keys preview"
+summary = "An act whose next act carries keys."
+
+[demo.file]
+path = "api.log"
+text = "09:00:14 INFO  http GET /healthz 200 1ms"
+
+[[demo.acts]]
+caption = "The first act."
+steps = ["global.focus.view"]
+
+[[demo.acts]]
+caption = "Hide mode is on."
+keys = "u"
+steps = ["global.toggle.hide"]
+"#;
+    let mut run = TourRun::start("demo_preview_keys", text);
+    let lines = status_lines(&mut run.app);
+    assert!(
+        lines[1].contains("next: u"),
+        "the keys preview the next act: {}",
+        lines[1]
+    );
+    assert!(
+        !lines[1].contains("Hide mode is on."),
+        "the caption yields to the keys: {}",
+        lines[1]
+    );
 }
 
 /// Steps run one at a time as their pause elapses: a tick after the

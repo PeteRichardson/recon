@@ -6,8 +6,8 @@
 # search is the pattern you want to keep, p turns it into a numbered
 # include filter — a filter set built by trying patterns, not retyping.
 #
-# Captions are in the result tense and name the keys, for the reasons
-# `filter-stack.toml` states.
+# Captions are in the result tense and each act carries its `keys`, for the
+# reasons `filter-stack.toml` states.
 
 [demo]
 name    = "search-promote"
@@ -27,29 +27,36 @@ text = """
 """
 
 [[demo.acts]]
-caption = "The folder list is this tour's temp directory, not your files — E hides it."
+keys = "E"
+caption = "The folder list hides — it showed this tour's temp directory, not your files."
 steps = ["global.hide.explorer"]
 
 [[demo.acts]]
-caption = "t · the file view has the focus."
+keys = "t"
+caption = "The file view has the focus."
 steps = ["global.focus.view"]
 
 [[demo.acts]]
-caption = "/ timed out <Enter> · the cursor is on the first hit, and no line changed."
+keys = "/ timed out <Enter>"
+caption = "The cursor is on the first hit, and no line changed."
 steps = ["global.search timed out"]
 
 [[demo.acts]]
-caption = "n n N · the cursor steps to the next hit, the next, and back."
+keys = "n n N"
+caption = "The cursor steps to the next hit, the next, and back."
 steps = ["hit.next", "hit.next", "hit.prev"]
 
 [[demo.acts]]
-caption = "p · the search became filter 01."
+keys = "p"
+caption = "The search became filter 01."
 steps = ["global.search.promote"]
 
 [[demo.acts]]
-caption = "f · the filter pane shows filter 01, in its own color."
+keys = "f"
+caption = "The filter pane shows filter 01, in its own color."
 steps = ["global.focus.filters"]
 
 [[demo.acts]]
-caption = "u · hide mode is on: only the three timeouts remain."
+keys = "u"
+caption = "Hide mode is on: only the three timeouts remain."
 steps = ["global.toggle.hide"]

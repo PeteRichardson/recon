@@ -49,6 +49,11 @@ pub struct TourFile {
 pub struct Act {
     pub(crate) caption: String,
     pub(crate) steps: Vec<String>,
+    /// The act's key sequence as display text (#683): what the reader
+    /// would type to do the act themselves, keys and typed text side by
+    /// side — `f x /healthz <Enter>`. The frozen status line previews the
+    /// next act with it.
+    pub(crate) keys: Option<String>,
 }
 
 /// Why a tour file was refused.
@@ -105,6 +110,13 @@ pub fn parse(text: &str) -> Result<Tour, TourError> {
                 problems.push(problem);
             }
         }
+        if let Some(problem) = act
+            .keys
+            .as_deref()
+            .and_then(|keys| keys_problem(index + 1, keys))
+        {
+            problems.push(problem);
+        }
     }
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for (index, act) in demo.acts.iter().enumerate() {
@@ -137,6 +149,7 @@ pub fn parse(text: &str) -> Result<Tour, TourError> {
             .map(|act| Act {
                 caption: act.caption,
                 steps: act.steps,
+                keys: act.keys,
             })
             .collect(),
     })
@@ -458,6 +471,57 @@ struct RawFile {
 struct RawAct {
     caption: String,
     steps: Vec<String>,
+    #[serde(default)]
+    keys: Option<String>,
+}
+
+/// Why the act's `keys` is refused, and `None` when it reads (#683).
+///
+/// `keys` is display text: key sequence and typed text side by side, the
+/// way the tape captions wrote them. The check is on the tokens that claim
+/// to be keys — a single character, or a `<Name>` — and each must name a
+/// key the default keymap binds, so a tour cannot preview a key the build
+/// does not answer. Longer tokens are text the reader types (`/healthz`,
+/// `ERROR`): a pattern is not a key, and the grammar cannot tell a typed
+/// word from a typo, so they pass through untouched.
+fn keys_problem(act: usize, keys: &str) -> Option<String> {
+    if keys.trim().is_empty() {
+        return Some(format!("act {act}, keys is empty"));
+    }
+    let bound = default_bound_chords();
+    for token in keys.split_whitespace() {
+        let spelled = token
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'));
+        let claims_to_be_a_key = token.chars().count() == 1 || spelled.is_some();
+        if !claims_to_be_a_key {
+            continue;
+        }
+        let Some(label) = crate::keymap::label::Label::parse(spelled.unwrap_or(token)) else {
+            return Some(format!(
+                "act {act}, keys {token:?} is not a key the grammar can read"
+            ));
+        };
+        if !label.chords().iter().any(|chord| bound.contains(chord)) {
+            return Some(format!(
+                "act {act}, keys {token:?} names a key nothing binds by default"
+            ));
+        }
+    }
+    None
+}
+
+/// Every concrete key the default keymap binds, across every action — the
+/// set a tour's `keys` tokens are checked against (#683). The default table,
+/// not the reader's: a tour shows what recon does out of the box, and a
+/// `[keymap]` rebind on the machine cannot re-script what a caption promises.
+fn default_bound_chords() -> Vec<crate::keymap::label::Chord> {
+    let keymap = crate::keymap::Keymap::default();
+    crate::keymap::every_action()
+        .flat_map(|action| keymap.labels_for(action))
+        .filter_map(crate::keymap::label::Label::parse)
+        .flat_map(|label| label.chords().to_vec())
+        .collect()
 }
 
 #[cfg(test)]
@@ -540,6 +604,63 @@ steps = ["{step}"]
         assert!(
             err.to_string().contains("search pattern"),
             "names what is missing: {err}"
+        );
+    }
+
+    /// `keys` is the act's key sequence as display text: keys and typed
+    /// text side by side (`f x /healthz <Enter>`). Every single-character
+    /// and `<Name>` token must name a key the default keymap binds; longer
+    /// tokens are text the reader types, and are not checked (#683).
+    #[test]
+    fn demo_an_act_with_keys_loads() {
+        let mut text = demo_tour("global.focus.view");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nkeys = \"t\"",
+        );
+        parse(&text).expect("the keys field must load");
+    }
+
+    #[test]
+    fn demo_keys_mix_keys_and_typed_text() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nkeys = \"f x /healthz <Enter>\"",
+        );
+        let tour = parse(&text).expect("the mixed keys must load");
+        assert_eq!(
+            tour.acts[0].keys.as_deref(),
+            Some("f x /healthz <Enter>"),
+            "the keys travel with the act"
+        );
+    }
+
+    #[test]
+    fn demo_empty_keys_fail_naming_the_act() {
+        let mut text = demo_tour("global.focus.view");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nkeys = \"  \"",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(message.contains("act 1"), "names the act: {message}");
+        assert!(message.contains("keys"), "names the field: {message}");
+    }
+
+    #[test]
+    fn demo_a_key_token_that_names_no_key_fails() {
+        let mut text = demo_tour("global.focus.view");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nkeys = \"<NoSuchKey>\"",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("<NoSuchKey>"),
+            "names the token: {message}"
         );
     }
 

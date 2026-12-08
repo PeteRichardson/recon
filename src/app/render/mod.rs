@@ -32,7 +32,13 @@ impl Widget for &mut App<'_> {
         // when the last one went. The row now always has the current directory
         // to show, so the objection that answered — spending a row to say
         // nothing — no longer applies.
-        let [area, prompt_area] = Layout::vertical([Min(0), Length(1)]).areas(area);
+        //
+        // A tour takes a second row (#683): the caption above, the next act
+        // and the controls below, so a frozen reader sees what happened and
+        // what the next key does on one screen. Outside demo mode the row is
+        // the one it always was.
+        let status_rows = 1 + u16::from(self.demo.is_some());
+        let [area, prompt_area] = Layout::vertical([Min(0), Length(status_rows)]).areas(area);
         self.panes_area = area;
         self.status_area = prompt_area;
 
@@ -97,13 +103,15 @@ impl Widget for &mut App<'_> {
         let room = (prompt_area.width as usize).saturating_sub(badge_width);
         // The filter editor's count takes the row's text (#312): the
         // panes it describes are all under the editor. A tour takes the
-        // row too (#673): its controls while the act runs, the act's
-        // caption while the tour is frozen.
+        // rows too (#673, #683): the act's caption above, and below it the
+        // controls while the act runs or the next act's preview while the
+        // tour is frozen.
+        let demo_lines = self.demo_status_lines(room);
         let status = match &self.filter_editor {
             Some(editor) => editor.status(),
-            None => self
-                .demo_status_text(room)
-                .unwrap_or_else(|| self.status_bar_text(room)),
+            None => demo_lines
+                .as_ref()
+                .map_or_else(|| self.status_bar_text(room), |(first, _)| first.clone()),
         };
 
         // Three columns, `[explorer | file view | filter pane]` (#300). A
@@ -251,6 +259,18 @@ impl Widget for &mut App<'_> {
             room,
             style,
         );
+        // The tour's second row (#683): the count, the next act's preview
+        // and the controls, under whatever the first row carries. A prompt
+        // or a report can take the first row; the way on stays visible.
+        if let Some((_, second)) = &demo_lines {
+            buf.set_stringn(
+                prompt_area.x + badge_width as u16,
+                prompt_area.y + 1,
+                second,
+                room,
+                Style::default().fg(Color::DarkGray),
+            );
+        }
         // The prompt's cursor, drawn as the file view draws its own: the
         // cell in reversed video. ratatui hides the terminal cursor (see
         // `restore_terminal`), so without this an edit in the middle of a
