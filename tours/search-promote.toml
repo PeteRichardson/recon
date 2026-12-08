@@ -5,6 +5,9 @@
 # first hit, like / in vim. No line changes. n steps between hits. When a
 # search is the pattern you want to keep, p turns it into a numbered
 # include filter — a filter set built by trying patterns, not retyping.
+#
+# Captions are in the result tense and name the keys, for the reasons
+# `filter-stack.toml` states.
 
 [demo]
 name    = "search-promote"
@@ -24,25 +27,29 @@ text = """
 """
 
 [[demo.acts]]
-caption = "A log with timeouts in it — the file view takes the focus."
+caption = "The folder list is this tour's temp directory, not your files — E hides it."
+steps = ["global.hide.explorer"]
+
+[[demo.acts]]
+caption = "t · the file view has the focus."
 steps = ["global.focus.view"]
 
 [[demo.acts]]
-caption = "/timed out — the cursor goes to the first hit; nothing changes."
+caption = "/ timed out <Enter> · the cursor is on the first hit, and no line changed."
 steps = ["global.search timed out"]
 
 [[demo.acts]]
-caption = "n steps between the hits, and N back to the one before."
+caption = "n n N · the cursor steps to the next hit, the next, and back."
 steps = ["hit.next", "hit.next", "hit.prev"]
 
 [[demo.acts]]
-caption = "p promotes the search into filter 01."
+caption = "p · the search became filter 01."
 steps = ["global.search.promote"]
 
 [[demo.acts]]
-caption = "The filter pane: filter 01, in its own colour."
+caption = "f · the filter pane shows filter 01, in its own color."
 steps = ["global.focus.filters"]
 
 [[demo.acts]]
-caption = "Hide mode — only the timeouts remain."
+caption = "u · hide mode is on: only the three timeouts remain."
 steps = ["global.toggle.hide"]
