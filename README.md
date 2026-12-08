@@ -325,6 +325,11 @@ Options:
       --print-startup [<WHICH>]
           Print how recon built its configuration at startup, and exit [possible
           values: changes, all]
+      --demo <NAME>
+          Run a bundled tour: a walkthrough this build ships, with its own
+          sample data and its own filters
+      --list-demos
+          Name the tours this build ships, and exit
       --background <BACKGROUND>
           Whether the terminal background is dark or light: picks the built-in
           filter palette and the grey of dimmed lines. Falls back to a top-level

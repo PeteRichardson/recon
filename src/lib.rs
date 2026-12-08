@@ -48,10 +48,10 @@ pub mod stdin;
 mod syntax;
 pub mod terminal_name;
 mod toml_fmt;
-// The loader has no caller until the player and the CLI land (#672, #674);
-// until then only its tests drive it.
-#[cfg_attr(not(test), allow(dead_code))]
-mod tours;
+// `pub` because `Startup` carries a `Demo`, and `Startup` is part of what
+// `main` and the app's tests build. The tour format is a file format the
+// reader can author later, as the design's out-of-scope note allows.
+pub mod tours;
 pub mod views;
 pub mod visible;
 mod widgets;
