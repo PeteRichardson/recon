@@ -239,6 +239,149 @@ fn the_clock_stops_while_a_modal_owns_the_screen() {
     assert!(run.app.demo_tick(), "the clock runs again");
 }
 
+/// The acceptance (#673): from any act, `h` lands on the previous act
+/// with the state the replay produces, and repeated `h` works to the
+/// first act — no snapshot anywhere, the state is rebuilt each time.
+#[test]
+fn the_back_key_lands_on_the_previous_act_with_the_state_the_replay_produces() {
+    let mut run = TourRun::start("demo_back_acceptance", design_tour());
+    // Forward to the last act's boundary, an act at a time: the first
+    // key begins the act, the second skips its rest.
+    for _ in 0..4 {
+        key(&mut run.app, KeyCode::Enter);
+        key(&mut run.app, KeyCode::Enter);
+    }
+    assert_eq!(run.demo().act_index(), 3);
+    assert_eq!(run.app.document.mode(), Mode::FilteredOnly);
+
+    // Back to act 3 (index 2): the state is the replay of acts 1 and 2,
+    // not the state act 3 froze over.
+    key(&mut run.app, KeyCode::Char('h'));
+    assert_eq!(run.demo().act_index(), 2);
+    assert_eq!(filters_on(&run.app), 1);
+    assert_eq!(run.app.document.mode(), Mode::Dimmed);
+    assert_eq!(run.app.focus, Focus::View);
+
+    key(&mut run.app, KeyCode::Char('h'));
+    assert_eq!(run.demo().act_index(), 1);
+    assert_eq!(filters_on(&run.app), 0);
+
+    // The first act: the tour's fresh state, focus back where it started.
+    key(&mut run.app, KeyCode::Char('h'));
+    assert_eq!(run.demo().act_index(), 0);
+    assert_eq!(filters_on(&run.app), 0);
+    assert_eq!(run.app.focus, Focus::Explorer);
+
+    // Repeated `h` at the first act stays there, idempotent.
+    key(&mut run.app, KeyCode::Char('h'));
+    assert_eq!(run.demo().act_index(), 0);
+    assert_eq!(filters_on(&run.app), 0);
+
+    // Forward again reproduces the end state exactly — the round trip
+    // through the replay lands where the first run did.
+    for _ in 0..4 {
+        key(&mut run.app, KeyCode::Enter);
+        key(&mut run.app, KeyCode::Enter);
+    }
+    assert_eq!(run.app.document.mode(), Mode::FilteredOnly);
+    assert_eq!(view_lines(&run.app).len(), 2);
+    assert_eq!(cursor_source(&run.app), 1);
+}
+
+/// Each of `global.demo.next`'s four keys runs one more act, and each of
+/// `global.demo.prev`'s two steps back (#673).
+#[test]
+fn each_control_key_moves_the_tour() {
+    let mut run = TourRun::start("demo_control_keys", design_tour());
+    for (expected, code) in [
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+        KeyCode::Char('l'),
+        KeyCode::Right,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        key(&mut run.app, code);
+        assert_eq!(
+            run.demo().act_index(),
+            expected,
+            "{code:?} stands in act {}",
+            expected + 1
+        );
+        assert!(run.demo().is_running(), "{code:?} began the act");
+        // Any key during a run skips to the end of the act (#672).
+        key(&mut run.app, KeyCode::Enter);
+        assert!(run.demo().act_done());
+    }
+
+    // `Left` steps back as `h` does.
+    key(&mut run.app, KeyCode::Left);
+    assert_eq!(run.demo().act_index(), 2);
+}
+
+/// Every other key does nothing while a tour runs, and so does a mouse
+/// event: the normal dispatch would otherwise let a stray key open a
+/// prompt or move a cursor mid-tour (#673).
+#[test]
+fn every_other_key_does_nothing_while_a_tour_is_on() {
+    let mut run = TourRun::start("demo_other_keys", design_tour());
+    key(&mut run.app, KeyCode::Enter);
+    key(&mut run.app, KeyCode::Enter);
+    assert_eq!(run.app.focus, Focus::View, "act 1 ran");
+
+    // `u` toggles hide mode and `/` opens the search outside a tour;
+    // here neither does anything.
+    key(&mut run.app, KeyCode::Char('u'));
+    key(&mut run.app, KeyCode::Char('/'));
+    assert!(run.app.prompt.is_none(), "the search prompt opened");
+    assert_eq!(run.app.document.mode(), Mode::Dimmed, "u toggled hide");
+    assert_eq!(run.demo().act_index(), 0);
+
+    // A click is input too, and a click on the status row opens the
+    // include prompt outside a tour (#58).
+    mouse(&mut run.app, MouseEventKind::Down(MouseButton::Left), 5);
+    assert!(
+        run.app.prompt.is_none(),
+        "a click opened a prompt in the tour"
+    );
+}
+
+/// `q` leaves demo mode as a normal quit that emits nothing, whatever
+/// `--emit` would have done (#673).
+#[test]
+fn q_leaves_the_session_emitting_nothing() {
+    let mut run = TourRun::start("demo_quit", two_step_tour());
+    key(&mut run.app, KeyCode::Char('q'));
+    assert_eq!(run.app.state, AppState::Quit { emit: false });
+}
+
+/// The status row while a tour runs is the tour's own: the controls with
+/// the act count; while the tour is frozen, the act's caption (#673).
+#[test]
+fn the_status_row_shows_the_controls_while_running_and_the_caption_while_frozen() {
+    let mut run = TourRun::start("demo_status_row", two_step_tour());
+
+    // Frozen before the first act: the act's caption is on the row.
+    let status = status_line(&mut run.app);
+    assert!(
+        status.contains("Two filters in one act."),
+        "the caption is not on the row: {status}"
+    );
+
+    // Mid-run: the controls, generated from the keymap in force.
+    {
+        let player = run.app.demo_mut().expect("a demo");
+        player.begin();
+    }
+    let status = status_line(&mut run.app);
+    assert!(status.contains("DEMO two-step"), "{status}");
+    assert!(status.contains("act 1/1"), "{status}");
+    assert!(status.contains("Enter next"), "{status}");
+    assert!(status.contains("h back"), "{status}");
+    assert!(status.contains("q quit"), "{status}");
+}
+
 /// Steps run one at a time as their pause elapses: a tick after the
 /// pause runs exactly one step, and the act is still mid-run.
 #[test]

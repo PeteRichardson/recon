@@ -96,10 +96,14 @@ impl Widget for &mut App<'_> {
             .sum();
         let room = (prompt_area.width as usize).saturating_sub(badge_width);
         // The filter editor's count takes the row's text (#312): the
-        // panes it describes are all under the editor.
+        // panes it describes are all under the editor. A tour takes the
+        // row too (#673): its controls while the act runs, the act's
+        // caption while the tour is frozen.
         let status = match &self.filter_editor {
             Some(editor) => editor.status(),
-            None => self.status_bar_text(room),
+            None => self
+                .demo_status_text(room)
+                .unwrap_or_else(|| self.status_bar_text(room)),
         };
 
         // Three columns, `[explorer | file view | filter pane]` (#300). A

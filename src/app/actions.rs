@@ -416,6 +416,14 @@ impl App<'_> {
             | A::FilterEditorRequest
             | A::FilterEditorRegenerate
             | A::FilterEditorEngine
+            // The tour controls (#673) are not commands and `resolve` skips
+            // them, so nothing routes one here: demo mode carries them out
+            // in `dispatch_event`'s demo guard, which calls `demo_next` /
+            // `demo_prev` directly. Listed rather than caught by a
+            // wildcard, for the reason the groups above are.
+            | A::DemoNext
+            | A::DemoPrev
+            | A::DemoQuit
             | A::FinishingCancel => {
                 debug_assert!(
                     false,

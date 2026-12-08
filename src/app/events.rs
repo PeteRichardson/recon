@@ -151,22 +151,6 @@ impl App<'_> {
             return;
         }
 
-        // A key during a tour run skips to the end of the act (#672): the
-        // act's rest runs at once and the screen stops where the pace
-        // would have stopped it, instead of the key doing its own work
-        // mid-replay. At the boundary the tour's controls take the key
-        // (#673); until they land, the keys fall through to the normal
-        // dispatch below.
-        if self
-            .demo
-            .as_ref()
-            .is_some_and(super::demo::Player::is_running)
-            && matches!(event, event::Event::Key(_))
-        {
-            self.demo_skip_to_end_of_act();
-            return;
-        }
-
         // The status message lasts until the next *keypress*, and deliberately
         // not until the next event: mouse capture is on, so a click or a turn
         // of the wheel would wipe "zed: No such file or directory" off the row
@@ -180,6 +164,46 @@ impl App<'_> {
             self.crossing = None;
             // The warning goes with the row it was on (#348).
             self.quit_confirmed = std::mem::take(&mut self.quit_warned);
+        }
+        // In demo mode the keys belong to the tour (#673), and so do the
+        // mouse events: a key during a run skips to the end of the act
+        // (#672), and at the boundary the three controls take the key —
+        // next, back, quit — while every other key does nothing. The
+        // dispatch below would otherwise let a stray key open a prompt or
+        // move a cursor mid-tour, and a click opens the include prompt or
+        // drags a divider; neither belongs to a tour the reader is
+        // stepping through. The controls live in the keymap (#673), so a
+        // `[keymap]` line rebinds them, and `demo_control` — not
+        // `resolve` — is how they are found: outside demo mode the same
+        // keys keep their normal meanings, and this guard is the only
+        // thing that never runs then. It sits after the row is cleared,
+        // so a control key takes a stale report — a step's refusal, say —
+        // off the row the way every other keypress does.
+        if self.demo.is_some() && matches!(event, event::Event::Key(_) | event::Event::Mouse(_)) {
+            if let event::Event::Key(key) = event {
+                let pressed = crate::keymap::normalise(key);
+                if self
+                    .demo
+                    .as_ref()
+                    .is_some_and(super::demo::Player::is_running)
+                {
+                    self.demo_skip_to_end_of_act();
+                } else if let Some(action) = self.keymap.demo_control(pressed) {
+                    self.dispatched = Some(action);
+                    match action {
+                        crate::keymap::ActionId::DemoNext => self.demo_next(),
+                        crate::keymap::ActionId::DemoPrev => self.demo_prev(),
+                        // Leave the session the way `Q` does: a quit that
+                        // emits nothing, whatever `--emit` asked for
+                        // (#673).
+                        crate::keymap::ActionId::DemoQuit => {
+                            self.state = super::AppState::Quit { emit: false };
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            return;
         }
         // A click is input too: it ends a pending digit (#340), and the
         // `filter 4_` that shows it, so no later digit pairs with one that

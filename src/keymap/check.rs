@@ -410,9 +410,17 @@ fn claims(built: &Keymap) -> Vec<Claim> {
     let mut groups: Vec<Claim> = Vec::new();
     // A user alias's keys (#559) are rows of the global scope, as a
     // written global action's are.
+    //
+    // The tour controls' rows (#673) are in no contest at all: `resolve`
+    // skips them, so a key they hold is never ambiguous with a regular
+    // binding and never shadows a pane scope — the two keymaps, the
+    // everyday one and the tour's, are read through different lookups.
+    // Letting them into `claims` would report every contest they are not
+    // part of.
     let actions = built
         .entries
         .iter()
+        .filter(|(_, _, action)| !action.is_demo())
         .map(|(scope, label, action)| (*scope, label, Claimant::Action(*action)));
     let aliases = built.aliases.iter().flat_map(|(name, labels)| {
         labels

@@ -5,6 +5,7 @@ use crate::document::Mode;
 use crate::widgets::Focus;
 use crate::widgets::elide_left;
 use ratatui::prelude::{Color, Style};
+use std::fmt::Write as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// The badge saying hide-unmatched-lines mode is armed, and the style that
@@ -270,6 +271,41 @@ impl App<'_> {
         match width.checked_sub(spent) {
             Some(room) if room > 1 => format!("{status}  {}", tail(room)),
             _ => status,
+        }
+    }
+
+    /// The status row while a tour runs (#673): `None` outside demo mode.
+    ///
+    /// Mid-run the row is the tour's own — `DEMO <name> · act 3/6 · <key>
+    /// next · <key> back · <key> quit` — with each control's key read from
+    /// the keymap in force, the way the stale badge's is, so a rebind moves
+    /// the row with it. Frozen at a boundary the row is the act's caption:
+    /// the screen waits as long as the reader needs, on the words that say
+    /// what the act just did.
+    pub(in crate::app) fn demo_status_text(&self, room: usize) -> Option<String> {
+        use crate::keymap::ActionId;
+        let player = self.demo.as_ref()?;
+        if player.is_running() {
+            let mut text = format!(
+                "DEMO {} · act {}/{}",
+                player.name(),
+                player.act_number(),
+                player.act_count()
+            );
+            for (action, verb) in [
+                (ActionId::DemoNext, "next"),
+                (ActionId::DemoPrev, "back"),
+                (ActionId::DemoQuit, "quit"),
+            ] {
+                // An unbound control drops off the row rather than naming a
+                // key that does nothing, as the stale badge does (#61).
+                if let Some(key) = self.keymap.label_for(action) {
+                    let _ = write!(text, " · {key} {verb}");
+                }
+            }
+            Some(elide_right(&text, room))
+        } else {
+            player.caption().map(|caption| elide_right(caption, room))
         }
     }
 }
