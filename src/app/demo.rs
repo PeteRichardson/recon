@@ -1,5 +1,6 @@
-//! The replay engine (#672): a tour runs act by act, and freezes at each
-//! act boundary.
+//! The replay engine (#672) and the reader controls (#673): a tour runs
+//! act by act, freezes at each act boundary, and the reader moves through
+//! it with the three demo keys — next, back, quit.
 //!
 //! A step is a command, not a key: every step goes to `run_command`, the
 //! palette's own entry, so an action name runs the way the palette runs
@@ -10,19 +11,26 @@
 //! The run advances one step at a time: `demo_tick`, on the render loop's
 //! wake, runs the step whose pause has elapsed, and a key during a run
 //! skips to the end of the act (`demo_skip_to_end_of_act`, taken in
-//! `dispatch_event`). At the boundary nothing runs until an act is begun;
-//! the controls that do (#673) and the `--demo` start that precedes them
-//! (#674) are not built yet, so the entry points below are gated to the
-//! headless harness that calls them today.
+//! `dispatch_event`). At the boundary the controls take the key
+//! (#673): `global.demo.next` runs the next act, `global.demo.prev`
+//! rebuilds the state before it by replay, and `global.demo.quit` ends
+//! the session emitting nothing. The `--demo` start that puts a tour on
+//! the screen (#674) is not built yet, so `start_demo` stays test-only.
 //!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md` — "Acts freeze;
-//! the reader drives" and "A step is a command, not a key".
+//! the reader drives", "Going back is a replay, not a snapshot" and "A
+//! step is a command, not a key".
 
 use super::App;
 use super::AppState;
+use super::loading::Landing;
 use super::prompt::{EMPTY_PATTERN, INVALID_PATTERN};
+use crate::document::Mode;
 use crate::filter::Sense;
 use crate::tours::Tour;
+use crate::views::Extent;
+use crate::widgets::Focus;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The pause between two steps of one act: the pace a reader follows the
@@ -48,10 +56,19 @@ pub(super) struct Player {
     /// when the tour is frozen: before its first act, or at an act's
     /// boundary, where nothing runs until an act is begun.
     due: Option<Instant>,
+    /// Where the reader stood when the tour started, so the step back can
+    /// put it back (#673): the focused pane, the document mode, and the
+    /// file the tour shows. The tour's steps move all three, and a replay
+    /// starts from these, not from wherever the run left them.
+    start_focus: Focus,
+    start_mode: Mode,
+    start_file: PathBuf,
 }
 
 impl Player {
-    /// A tour, frozen before its first act.
+    /// A tour, frozen before its first act. The starting state — focus,
+    /// mode, file — is a placeholder here: `App::start_demo`, the only
+    /// caller, replaces all three with what the app actually holds.
     #[cfg(test)]
     pub(super) fn start(tour: Tour) -> Self {
         Player {
@@ -60,19 +77,20 @@ impl Player {
             run: 0,
             pause: STEP_PAUSE,
             due: None,
+            start_focus: Focus::default(),
+            start_mode: Mode::default(),
+            start_file: PathBuf::new(),
         }
     }
 
     /// Begin the act the tour stands in: its first step is due a pause
     /// from now, at the pace a reader reads at.
-    #[cfg(test)]
     pub(super) fn begin(&mut self) {
         self.due = Some(Instant::now() + self.pause);
     }
 
     /// Step to the next act, frozen before its first step. `false` at the
     /// last act, where the tour stays.
-    #[cfg(test)]
     pub(super) fn next_act(&mut self) -> bool {
         if self.act + 1 < self.tour.acts.len() {
             self.act += 1;
@@ -84,16 +102,37 @@ impl Player {
         }
     }
 
+    /// Stand at act `act`, frozen before its first step.
+    fn stand_at(&mut self, act: usize) {
+        self.act = act;
+        self.run = 0;
+        self.due = None;
+    }
+
     /// The act the tour stands in, 0-based.
-    #[cfg(test)]
     pub(super) const fn act_index(&self) -> usize {
         self.act
     }
 
+    /// The act the tour stands in, 1-based: what the status row counts.
+    pub(super) const fn act_number(&self) -> usize {
+        self.act + 1
+    }
+
     /// How many acts the tour has.
-    #[cfg(test)]
     pub(super) const fn act_count(&self) -> usize {
         self.tour.acts.len()
+    }
+
+    /// The tour's name, as the status row shows it.
+    pub(super) fn name(&self) -> &str {
+        &self.tour.name
+    }
+
+    /// The caption of the act the tour stands in: what the status row
+    /// draws while the tour is frozen.
+    pub(super) fn caption(&self) -> Option<&str> {
+        self.tour.acts.get(self.act).map(|act| act.caption.as_str())
     }
 
     /// Whether an act is mid-run: a key now skips to the end of it (#672).
@@ -164,10 +203,82 @@ impl App<'_> {
 
     /// Start a tour: the player takes it, frozen before its first act.
     /// The app is already showing the tour's file — materialising the
-    /// tour's own sample data is the `--demo` start's job (#674).
+    /// tour's own sample data is the `--demo` start's job (#674) — and the
+    /// focus, mode and file it holds are what a step back restores (#673).
     #[cfg(test)]
     pub(super) fn start_demo(&mut self, tour: Tour) {
-        self.demo = Some(Player::start(tour));
+        let mut player = Player::start(tour);
+        player.start_focus = self.focus;
+        player.start_mode = self.document.mode();
+        player.start_file = self.view.filename().to_path_buf();
+        self.demo = Some(player);
+    }
+
+    /// `global.demo.next` (#673): one key runs the next act. A tour that
+    /// has not run its current act yet begins it; one frozen at a
+    /// boundary steps to the next act and begins that. The last act's
+    /// boundary keeps the tour where it stands.
+    pub(super) fn demo_next(&mut self) {
+        let Some(player) = self.demo.as_mut() else {
+            return;
+        };
+        if player.act_done() && !player.next_act() {
+            return;
+        }
+        player.begin();
+    }
+
+    /// `global.demo.prev` (#673): one key back rebuilds the state before
+    /// the act the tour stands in. There are no snapshots: the demo state
+    /// is reset — the scratch filters cleared, the tour's file re-read,
+    /// the focus, mode and file put back to where the tour started — and
+    /// the steps of every act before the target run again, at once. Tours
+    /// are small and the run is instant, so a replay cannot desynchronise
+    /// from the script the way a snapshot can.
+    pub(super) fn demo_prev(&mut self) {
+        let target = self
+            .demo
+            .as_ref()
+            .map_or(0, |player| player.act_index().saturating_sub(1));
+        self.reset_demo_state();
+        for act in 0..target {
+            self.demo.as_mut().expect("a demo").stand_at(act);
+            while let Some(step) = self.demo.as_mut().and_then(Player::next_step) {
+                if let Err(message) = self.run_demo_step(&step) {
+                    // The same refusal a forward run reports: the act
+                    // halts where it stands, and the acts after it run
+                    // on the state the refusal left, exactly as they
+                    // would have from the forward keys.
+                    self.halt_demo_act(&message);
+                    break;
+                }
+            }
+        }
+        self.demo.as_mut().expect("a demo").stand_at(target);
+    }
+
+    /// The demo state back to where the tour started (#673): the scratch
+    /// filters cleared, the tour's file re-read, and the focus, mode and
+    /// file restored. A step back calls this before it replays; the
+    /// replay's steps then land on the state the first run began from.
+    fn reset_demo_state(&mut self) {
+        let Some(player) = self.demo.as_ref() else {
+            return;
+        };
+        let (focus, mode, file) = (
+            player.start_focus,
+            player.start_mode,
+            player.start_file.clone(),
+        );
+        // The tour's steps put their filters in the scratch set, so this
+        // is where a run's filters live; a replay over them would stack.
+        self.filters.clear_scratch();
+        // The mode rides along with the document the reload builds, so it
+        // is set before the reload, not after: hide mode armed by an act
+        // must not survive into the replayed acts.
+        self.set_mode(mode);
+        self.open_view(&file, Extent::Full, Landing::Top);
+        self.focus = focus;
     }
 
     /// One replay tick: when an act is mid-run and its pause has elapsed,

@@ -196,6 +196,15 @@ pub(crate) enum ActionId {
     /// Open the set picker (#284).
     GlobalSets,
     GlobalPalette,
+    /// The tour controls (#673): in demo mode the reader drives the tour
+    /// with these three, and no other key does anything. They sit in the
+    /// table so `?` covers them and a `[keymap]` line can rebind them,
+    /// but `resolve` never returns one — outside demo mode the keys keep
+    /// their everyday meanings, and the tour asks for its own rows through
+    /// `Keymap::demo_control`.
+    DemoNext,
+    DemoPrev,
+    DemoQuit,
     // Bound the same way in more than one pane scope — see the bare-name
     // rule in the doc comment above.
     HitNext,
@@ -347,6 +356,14 @@ pub(crate) enum ActionId {
 }
 
 impl ActionId {
+    /// Whether this is one of the three tour controls (#673): the actions
+    /// `resolve` skips, `demo_control` finds, and the palette refuses.
+    pub(crate) const fn is_demo(self) -> bool {
+        matches!(self, Self::DemoNext | Self::DemoPrev | Self::DemoQuit)
+    }
+}
+
+impl ActionId {
     /// The name a user writes, and the name the documentation shows.
     ///
     /// `print_keymap`'s production caller (#61): every row's action is
@@ -393,6 +410,9 @@ impl ActionId {
             Self::GlobalPageLeft => "global.page.left",
             Self::GlobalSets => "global.sets",
             Self::GlobalPalette => "global.palette",
+            Self::DemoNext => "global.demo.next",
+            Self::DemoPrev => "global.demo.prev",
+            Self::DemoQuit => "global.demo.quit",
             Self::HitNext => "hit.next",
             Self::HitPrev => "hit.prev",
             Self::ExplorerUp => "explorer.up",
@@ -560,6 +580,19 @@ pub(crate) const DEFAULT: &[(Scope, &str, ActionId)] = &[
     (Scope::Global, "H", ActionId::GlobalPageLeft),
     (Scope::Global, "P", ActionId::GlobalSets),
     (Scope::Global, ":", ActionId::GlobalPalette),
+    // The tour controls (#673). They live in `Scope::Global` — a tour runs
+    // over the whole app — but `resolve` skips them, so these rows claim
+    // nothing outside demo mode: `q`, `space`, `l` and `Enter` keep the
+    // meanings the rows above give them. The tour looks its keys up with
+    // `demo_control`, which reads exactly these rows, so a `[keymap]`
+    // line rebinds the tour's controls the way it rebinds everything.
+    (Scope::Global, "Enter", ActionId::DemoNext),
+    (Scope::Global, "space", ActionId::DemoNext),
+    (Scope::Global, "l", ActionId::DemoNext),
+    (Scope::Global, "Right", ActionId::DemoNext),
+    (Scope::Global, "h", ActionId::DemoPrev),
+    (Scope::Global, "Left", ActionId::DemoPrev),
+    (Scope::Global, "q", ActionId::DemoQuit),
     // `n`/`N` are scoped away from Global (#59 review): `src/lib.rs`'s
     // global arm is guarded `self.focus != Focus::Explorer`, so in the explorer
     // it never fires and the key falls through to `explorer.rs`'s own
@@ -1098,10 +1131,29 @@ impl Keymap {
 
     /// The action a key names in a scope, or `None` when the scope does not
     /// bind it.
+    ///
+    /// The three tour controls (#673) never come back: their rows sit in
+    /// `Scope::Global` next to the everyday bindings, and returning one
+    /// here would let a demo key fire outside demo mode — `l` resolves in
+    /// no scope today, so a `DemoNext` row would silently take it from
+    /// every pane that falls through to it. The tour asks for its own rows
+    /// with [`Keymap::demo_control`](Self::demo_control) instead.
     pub(crate) fn resolve(&self, scope: Scope, key: Key) -> Option<ActionId> {
         self.entries
             .iter()
+            .filter(|(_, _, action)| !action.is_demo())
             .find(|(entry_scope, label, _)| *entry_scope == scope && label.matches(key))
+            .map(|(_, _, action)| *action)
+    }
+
+    /// The tour control a key names, or `None` when no demo row holds it
+    /// (#673). The tour's own lookup, for the reason `resolve` gives: the
+    /// demo rows live in the table and follow a `[keymap]` rebind, but no
+    /// other lookup ever sees them.
+    pub(crate) fn demo_control(&self, key: Key) -> Option<ActionId> {
+        self.entries
+            .iter()
+            .find(|(_, label, action)| action.is_demo() && label.matches(key))
             .map(|(_, _, action)| *action)
     }
 
@@ -1410,6 +1462,10 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
             let thief = keymap
                 .entries
                 .iter()
+                // The tour controls (#673) never hold a key as far as the
+                // everyday keymap is concerned: `resolve` skips their rows,
+                // so they take nothing from anyone and name nobody's thief.
+                .filter(|(_, _, a)| !a.is_demo())
                 .find(|(entry_scope, entry, a)| {
                     scopes.contains(entry_scope) && *a != action && entry.chords().contains(&key)
                 })
@@ -1678,6 +1734,52 @@ mod tests {
             keymap.resolve(Scope::View, press('^')),
             Some(ActionId::ViewLineStart)
         );
+    }
+
+    /// The tour controls join the table so `?` covers them and a
+    /// `[keymap]` line can rebind them, but `resolve` never returns one:
+    /// outside demo mode `q`, `space`, `l` and `Enter` keep their everyday
+    /// meanings, and the tour asks for its own rows through
+    /// `demo_control` (#673).
+    #[test]
+    fn the_demo_controls_stay_out_of_the_regular_resolution() {
+        let keymap = Keymap::default();
+        let press = |code| normalise(KeyEvent::new(code, KeyModifiers::empty()));
+
+        assert_eq!(
+            keymap.resolve(Scope::Global, press(KeyCode::Char('q'))),
+            Some(ActionId::GlobalQuit)
+        );
+        assert_eq!(
+            keymap.resolve(Scope::Global, press(KeyCode::Char(' '))),
+            Some(ActionId::GlobalPeek)
+        );
+        assert_eq!(
+            keymap.resolve(Scope::Global, press(KeyCode::Char('l'))),
+            None
+        );
+        assert_eq!(
+            keymap.resolve(Scope::View, press(KeyCode::Char('l'))),
+            Some(ActionId::ViewRight)
+        );
+
+        assert_eq!(
+            keymap.demo_control(press(KeyCode::Char('q'))),
+            Some(ActionId::DemoQuit)
+        );
+        assert_eq!(
+            keymap.demo_control(press(KeyCode::Char('l'))),
+            Some(ActionId::DemoNext)
+        );
+        assert_eq!(
+            keymap.demo_control(press(KeyCode::Right)),
+            Some(ActionId::DemoNext)
+        );
+        assert_eq!(
+            keymap.demo_control(press(KeyCode::Char('h'))),
+            Some(ActionId::DemoPrev)
+        );
+        assert_eq!(keymap.demo_control(press(KeyCode::Char('j'))), None);
     }
 
     #[test]
@@ -2378,7 +2480,15 @@ mod tests {
     #[test]
     fn the_defaults_hold_no_duplicate_key() {
         let mut seen: Vec<(Scope, label::Chord)> = Vec::new();
-        for (scope, label, _) in DEFAULT {
+        for (scope, label, action) in DEFAULT {
+            // The tour controls (#673) are the one deliberate exception: their
+            // rows live in `Scope::Global` beside the everyday bindings, but
+            // `resolve` skips them, so a key they hold is never a second
+            // binding of the same keypress — `demo_control` reads that row
+            // and nothing else does.
+            if action.is_demo() {
+                continue;
+            }
             for chord in label::chords(label) {
                 assert!(
                     !seen.contains(&(*scope, chord)),
@@ -2562,11 +2672,15 @@ mod tests {
         // character with the label that spells it.
         let global: Vec<label::Chord> = DEFAULT
             .iter()
-            .filter(|(scope, _, _)| *scope == Scope::Global)
+            .filter(|(scope, _, action)| *scope == Scope::Global && !action.is_demo())
             .flat_map(|(_, label, _)| label::chords(label))
             .collect();
-        for (scope, label, _) in DEFAULT {
-            if matches!(scope, Scope::Explorer | Scope::View | Scope::Filters) {
+        for (scope, label, action) in DEFAULT {
+            // The tour controls (#673) are excluded for the reason
+            // `the_defaults_hold_no_duplicate_key` gives: `resolve` never
+            // returns one, so their global rows shadow no pane key.
+            if matches!(scope, Scope::Explorer | Scope::View | Scope::Filters) && !action.is_demo()
+            {
                 for chord in label::chords(label) {
                     assert!(
                         !global.contains(&chord),

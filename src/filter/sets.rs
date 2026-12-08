@@ -901,6 +901,18 @@ impl ActiveFilters {
         }
     }
 
+    /// Every scratch filter deleted, and nothing else (#673). The tour's
+    /// step back resets demo state to before the first act, and the
+    /// scratch set is where a tour's steps put their filters: a replay
+    /// over the filters the run left behind would stack them. The sets
+    /// and their filters are untouched, as in [`reset`](Self::reset) —
+    /// only what was typed, which here means what the tour typed, goes.
+    pub fn clear_scratch(&mut self) {
+        self.forget_capture();
+        self.filters.retain(|filter| filter.set != 0);
+        self.recompile();
+    }
+
     /// Whether the filters of the file set `set` differ from the ones its
     /// file loaded (#348): a filter changed with `c` or the filter editor,
     /// or deleted. Only `S` writes a set, and only the scratch set, so a

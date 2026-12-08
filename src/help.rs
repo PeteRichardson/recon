@@ -711,6 +711,39 @@ pub const KEYMAP: &[Section] = &[
         }],
     },
     Section {
+        // While a tour runs (demo mode, #673): the reader drives, and no
+        // other key does anything until the tour ends.
+        title: "While a tour runs",
+        bindings: &[
+            Binding {
+                keys: &["Enter", "space"],
+                action: "The next act",
+                names: &["global.demo.next"],
+            },
+            // The same action's cursor keys, on a row of their own so the
+            // joined label stays inside the 150-column layout budget: the
+            // one row that listed all four keys widened the column past
+            // what the overlay's regression area holds (#673). The second
+            // row names the action too, which is what lets the drift test
+            // see `l` and `Right` bound on a row that says so.
+            Binding {
+                keys: &["l", "Right"],
+                action: "The next act",
+                names: &["global.demo.next"],
+            },
+            Binding {
+                keys: &["h", "Left"],
+                action: "The act before, rebuilt by replay",
+                names: &["global.demo.prev"],
+            },
+            Binding {
+                keys: &["q"],
+                action: "Leave the tour and quit, emitting nothing",
+                names: &["global.demo.quit"],
+            },
+        ],
+    },
+    Section {
         title: "While a prompt is open",
         bindings: &[
             Binding {
@@ -1194,6 +1227,7 @@ mod tests {
                 "Set picker",
                 "Filter editor",
                 "While finishing an emit",
+                "While a tour runs",
                 "While a prompt is open",
             ]
         );
@@ -1222,6 +1256,7 @@ mod tests {
                 .filter(|s| {
                     s.title != "Global"
                         && s.title != "While a prompt is open"
+                        && s.title != "While a tour runs"
                         && s.title != "Profile picker"
                         && s.title != "Set picker"
                         && s.title != "Filter editor"
@@ -1283,8 +1318,8 @@ mod tests {
     /// any further has nowhere left to go without this area's width growing
     /// past 151 — which would stop the second test here from failing on the
     /// regression it exists to catch — and a row that adds to *either* total
-    /// has to be re-measured against both. The height, 68, is likewise the
-    /// exact number of rows two columns hold at the current row count (121,
+    /// has to be re-measured against both. The height, 71, is likewise the
+    /// exact number of rows two columns hold at the current row count (142,
     /// after the two reserved-key rows of #242 raised it from 86 to 88,
     /// the two search-history rows of #274 to 90, the `L` row and the
     /// set picker's section of #284 to 97, the picker's two search rows
@@ -1297,14 +1332,17 @@ mod tests {
     /// height from 61 to 62, and the finishing section of #351 and #352,
     /// its title and its one row, which raised it to 64, and the `Ctrl-t`
     /// row of #493 to 65, the `M` row of #523 to 66, and the `Ctrl-n` row of
-    /// #586 to 67, and the `>`/`<` row of #609 to 68); adding a row without
+    /// #586 to 67, and the `>`/`<` row of #609 to 68, and the tour
+    /// controls' section of #673 — its title, its blank line, and its
+    /// four rows, the next act's keys split in two for the width budget —
+    /// to 71); adding a row without
     /// raising the height would drop it off the bottom, which is a
     /// `shown(&columns) == rows.len()` failure below, not a width one.
     #[test]
     fn a_normal_terminal_shows_the_whole_keymap() {
         let rows = rows(&crate::keymap::Keymap::default());
 
-        let columns = layout(&rows, inner(150, 68));
+        let columns = layout(&rows, inner(150, 71));
 
         assert_eq!(shown(&columns), rows.len(), "the keymap did not fit");
         assert!(

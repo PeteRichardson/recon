@@ -339,8 +339,14 @@ fn build() -> Vec<Command> {
 
 /// Whether the palette runs `action`: a global action or one of a pane's.
 /// The actions of a prompt and of a modal screen are not commands, since
-/// the palette never opens over them.
+/// the palette never opens over them. The tour controls (#673) are not
+/// commands either: they exist only while demo mode runs, which the
+/// palette is not part of, and the tour loader refuses a step that names
+/// one by not being in the catalog at all.
 fn is_command(action: ActionId) -> bool {
+    if action.is_demo() {
+        return false;
+    }
     crate::keymap::scopes_of(action).iter().all(|scope| {
         matches!(
             scope,
