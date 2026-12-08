@@ -52,6 +52,9 @@ mode*, which removes these lines. Press `u` again to show them.
 
 ![Two exclude filters and an include filter, then hide mode and a peek](images/filter-stack.gif)
 
+Want to drive it yourself? Run `recon --demo filter-stack` for the stack and
+`recon --demo hide-mode` for the hiding, or read [About guided tours](tours.md).
+
 Each mode has a use. Dim mode shows a result with the text around it. Hide
 mode shows only the results, so that you can count them or read them quickly.
 

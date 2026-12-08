@@ -26,6 +26,9 @@ operate on.
 
 ![recon with an exclude filter, an include filter, hide mode and a peek](images/filter-stack.gif)
 
+Want to drive it yourself? Run `recon --demo filter-stack`, or read
+[About guided tours](tours.md).
+
 ## The basics
 
 Many log viewers give you a version of the features in this section. recon

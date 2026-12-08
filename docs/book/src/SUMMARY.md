@@ -12,6 +12,7 @@
 - [About views](views.md)
 - [About the command palette](palette.md)
 - [About output and batch mode](batch_mode.md)
+- [About guided tours](tours.md)
 
 # Reference
 
