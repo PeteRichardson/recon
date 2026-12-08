@@ -6,10 +6,10 @@
 # file back without losing the work.
 #
 # Captions are written in the result tense — "the health checks are gone"
-# — because the status line shows a caption after its act has run. The
-# keys each act would take are named in the caption, so the reader sees
-# the correlation between keystrokes and what happened, whether or not they
-# ever type them.
+# — because the status line shows a caption after its act has run. Each
+# act's `keys` field carries the keystrokes the act would take, so the
+# frozen row can preview the next act in the reader's own vocabulary, even
+# though the tour itself runs commands, not keys.
 
 [demo]
 name    = "filter-stack"
@@ -29,37 +29,46 @@ text = """
 """
 
 [[demo.acts]]
-caption = "The folder list is this tour's temp directory, not your files — E hides it."
+keys = "E"
+caption = "The folder list hides — it showed this tour's temp directory, not your files."
 steps = ["global.hide.explorer"]
 
 [[demo.acts]]
-caption = "t · the file view has the focus."
+keys = "t"
+caption = "The file view has the focus."
 steps = ["global.focus.view"]
 
 [[demo.acts]]
-caption = "f x /healthz <Enter> · the health checks are gone."
+keys = "f x /healthz <Enter>"
+caption = "The health checks are gone."
 steps = ["filters.exclude /healthz"]
 
 [[demo.acts]]
-caption = "f x DEBUG <Enter> · the DEBUG lines are gone."
+keys = "f x DEBUG <Enter>"
+caption = "The DEBUG lines are gone."
 steps = ["filters.exclude DEBUG"]
 
 [[demo.acts]]
-caption = "f i ERROR <Enter> · the ERROR lines are lit, and the rest is dimmed."
+keys = "f i ERROR <Enter>"
+caption = "The ERROR lines are lit, and the rest is dimmed."
 steps = ["filters.include ERROR"]
 
 [[demo.acts]]
-caption = "f i WARN <Enter> · the WARN line joins in a second color."
+keys = "f i WARN <Enter>"
+caption = "The WARN line joins in a second color."
 steps = ["filters.include WARN"]
 
 [[demo.acts]]
-caption = "f · the filter pane shows every filter as a row."
+keys = "f"
+caption = "The filter pane shows every filter as a row."
 steps = ["global.focus.filters"]
 
 [[demo.acts]]
-caption = "1 · filter 01 goes off — and 1 again puts it back."
+keys = "1"
+caption = "Filter 01 goes off — and 1 again puts it back."
 steps = ["global.filters.toggle 1", "global.filters.toggle 1"]
 
 [[demo.acts]]
-caption = "! · every filter off at once — and ! again puts them all back."
+keys = "!"
+caption = "Every filter is off at once — and ! again puts them all back."
 steps = ["global.filters.disable", "global.filters.disable"]

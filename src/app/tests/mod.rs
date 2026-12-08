@@ -351,6 +351,22 @@ fn status_line(app: &mut App) -> String {
     status_line_in(app, AREA)
 }
 
+/// Every line of the status area, trailing blanks trimmed — two in demo
+/// mode (#683), one everywhere else.
+fn status_lines(app: &mut App) -> Vec<String> {
+    let buf = frame_in(app, AREA);
+    let top = app.status_area.y;
+    (top..top + app.status_area.height)
+        .map(|y| {
+            (0..AREA.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
 /// The bottom row at an arbitrary width, for the narrow-terminal cases
 /// `AREA`'s 120 columns are far too generous to reach.
 fn status_line_at(app: &mut App, width: u16) -> String {

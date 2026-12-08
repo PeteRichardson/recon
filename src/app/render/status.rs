@@ -274,38 +274,77 @@ impl App<'_> {
         }
     }
 
-    /// The status row while a tour runs (#673): `None` outside demo mode.
+    /// The two status rows while a tour runs (#673, #683): `None` outside
+    /// demo mode. A tour takes two rows, so the reader always sees what
+    /// happened and what the next key does on the same screen.
     ///
-    /// Mid-run the row is the tour's own — `DEMO <name> · act 3/6 · <key>
-    /// next · <key> back · <key> quit` — with each control's key read from
-    /// the keymap in force, the way the stale badge's is, so a rebind moves
-    /// the row with it. Frozen at a boundary the row is the act's caption:
-    /// the screen waits as long as the reader needs, on the words that say
-    /// what the act just did.
-    pub(in crate::app) fn demo_status_text(&self, room: usize) -> Option<String> {
+    /// The first row is the act's caption — its words, frozen or running.
+    ///
+    /// The second row answers "how do I get on?". Mid-run it is the tour's
+    /// own — `DEMO <name> · act 3/6 · <key> next · <key> back · <key> quit`
+    /// — with each control's key read from the keymap in force, the way the
+    /// stale badge's is, so a rebind moves the row with it. Frozen at a
+    /// boundary it keeps the controls, which is where a lost reader looks
+    /// for the way out, and previews the next act with its keys — or its
+    /// caption when it carries no keys. At the last act's boundary there is
+    /// no next, and the row says the tour is done.
+    pub(in crate::app) fn demo_status_lines(&self, room: usize) -> Option<(String, String)> {
         use crate::keymap::ActionId;
         let player = self.demo.as_ref()?;
-        if player.is_running() {
+        let caption = player
+            .caption()
+            .map(|caption| elide_right(caption, room))
+            .unwrap_or_default();
+
+        // The controls, each keyed from the keymap in force. An unbound
+        // control drops off the row rather than naming a key that does
+        // nothing, as the stale badge does (#61).
+        let control = |verb: &str, action: ActionId| {
+            self.keymap
+                .label_for(action)
+                .map(|key| format!(" · {key} {verb}"))
+                .unwrap_or_default()
+        };
+        let back = control("back", ActionId::DemoPrev);
+        let quit = control("quit", ActionId::DemoQuit);
+
+        let second = if player.is_running() {
             let mut text = format!(
                 "DEMO {} · act {}/{}",
                 player.name(),
                 player.act_number(),
                 player.act_count()
             );
-            for (action, verb) in [
-                (ActionId::DemoNext, "next"),
-                (ActionId::DemoPrev, "back"),
-                (ActionId::DemoQuit, "quit"),
-            ] {
-                // An unbound control drops off the row rather than naming a
-                // key that does nothing, as the stale badge does (#61).
-                if let Some(key) = self.keymap.label_for(action) {
-                    let _ = write!(text, " · {key} {verb}");
-                }
+            if let Some(key) = self.keymap.label_for(ActionId::DemoNext) {
+                let _ = write!(text, " · {key} next");
             }
-            Some(elide_right(&text, room))
+            text.push_str(&back);
+            text.push_str(&quit);
+            elide_right(&text, room)
         } else {
-            player.caption().map(|caption| elide_right(caption, room))
-        }
+            let mut text = format!("act {}/{}", player.act_number(), player.act_count());
+            let at_end = player.act_index() + 1 >= player.act_count();
+            if at_end {
+                text.push_str(" · the tour is done");
+            } else if let (Some(key), Some(preview)) = (
+                self.keymap.label_for(ActionId::DemoNext),
+                player.next_act_preview(),
+            ) {
+                // The controls come first in the budget: `q quit` is the way
+                // out, and it must survive a narrow terminal over the words
+                // of whatever comes next.
+                let tail_len = back.chars().count() + quit.chars().count();
+                let budget = room.saturating_sub(text.chars().count() + tail_len + 6);
+                let _ = write!(
+                    text,
+                    " · {key} next: {}",
+                    elide_right(preview, budget.max(8))
+                );
+            }
+            text.push_str(&back);
+            text.push_str(&quit);
+            elide_right(&text, room)
+        };
+        Some((caption, second))
     }
 }

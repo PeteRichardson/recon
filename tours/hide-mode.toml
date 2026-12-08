@@ -7,8 +7,8 @@
 # from the demo config; a tour is self-contained, so the set's default
 # profile (ERROR in, the noise out) is applied as the tour's own filters.
 #
-# Captions are in the result tense and name the keys, for the reasons
-# `filter-stack.toml` states.
+# Captions are in the result tense and each act carries its `keys`, for the
+# reasons `filter-stack.toml` states.
 
 [demo]
 name    = "hide-mode"
@@ -30,33 +30,41 @@ text = """
 """
 
 [[demo.acts]]
-caption = "The folder list is this tour's temp directory, not your files — E hides it."
+keys = "E"
+caption = "The folder list hides — it showed this tour's temp directory, not your files."
 steps = ["global.hide.explorer"]
 
 [[demo.acts]]
-caption = "t · the file view has the focus."
+keys = "t"
+caption = "The file view has the focus."
 steps = ["global.focus.view"]
 
 [[demo.acts]]
-caption = "f i ERROR and f x /healthz|DEBUG <Enter> · ERROR in, the noise out."
+keys = "f i ERROR <Enter> f x /healthz|DEBUG <Enter>"
+caption = "ERROR is in, the noise is out."
 steps = ["filters.include ERROR", "filters.exclude /healthz|DEBUG"]
 
 [[demo.acts]]
-caption = "u · hide mode is on: only the four ERROR lines stay."
+keys = "u"
+caption = "Hide mode is on: only the four ERROR lines stay."
 steps = ["global.toggle.hide"]
 
 [[demo.acts]]
-caption = "G · the bottom — and the gutter still shows the file's own numbers."
+keys = "G"
+caption = "The bottom — and the gutter still shows the file's own numbers."
 steps = ["view.goto.end"]
 
 [[demo.acts]]
-caption = "k k · up and up — the numbers jump 7 to 6 to 3: the gap is hidden lines."
+keys = "k k"
+caption = "Up and up — the numbers jump 7 to 6 to 3: the gap is hidden lines."
 steps = ["view.up", "view.up"]
 
 [[demo.acts]]
-caption = "u · the file is back, on the same line."
+keys = "u"
+caption = "The file is back, on the same line."
 steps = ["global.toggle.hide"]
 
 [[demo.acts]]
-caption = "j j j j · the walk goes on — the numbers never moved."
+keys = "j j j j"
+caption = "The walk goes on — the numbers never moved."
 steps = ["view.down", "view.down", "view.down", "view.down"]
