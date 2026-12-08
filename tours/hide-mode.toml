@@ -6,6 +6,9 @@
 # exact line and scroll the viewer had. The tape opened with `--set triage`
 # from the demo config; a tour is self-contained, so the set's default
 # profile (ERROR in, the noise out) is applied as the tour's own filters.
+#
+# Captions are in the result tense and name the keys, for the reasons
+# `filter-stack.toml` states.
 
 [demo]
 name    = "hide-mode"
@@ -27,29 +30,33 @@ text = """
 """
 
 [[demo.acts]]
-caption = "A log, and the file view takes the focus."
+caption = "The folder list is this tour's temp directory, not your files — E hides it."
+steps = ["global.hide.explorer"]
+
+[[demo.acts]]
+caption = "t · the file view has the focus."
 steps = ["global.focus.view"]
 
 [[demo.acts]]
-caption = "The triage filters: ERROR in, the noise out."
+caption = "f i ERROR and f x /healthz|DEBUG <Enter> · ERROR in, the noise out."
 steps = ["filters.include ERROR", "filters.exclude /healthz|DEBUG"]
 
 [[demo.acts]]
-caption = "Hide mode: only the matches stay."
+caption = "u · hide mode is on: only the four ERROR lines stay."
 steps = ["global.toggle.hide"]
 
 [[demo.acts]]
-caption = "The bottom — the gutter still shows real line numbers."
+caption = "G · the bottom — and the gutter still shows the file's own numbers."
 steps = ["view.goto.end"]
 
 [[demo.acts]]
-caption = "Step up: a jump in the numbers is a gap of hidden lines."
+caption = "k k · up and up — the numbers jump 7 to 6 to 3: the gap is hidden lines."
 steps = ["view.up", "view.up"]
 
 [[demo.acts]]
-caption = "The file comes back, on the same line."
+caption = "u · the file is back, on the same line."
 steps = ["global.toggle.hide"]
 
 [[demo.acts]]
-caption = "Walk on — the numbers never moved."
+caption = "j j j j · the walk goes on — the numbers never moved."
 steps = ["view.down", "view.down", "view.down", "view.down"]
