@@ -234,6 +234,29 @@ pub struct Config {
     )]
     pub print_startup: Option<PrintStartup>,
 
+    /// Run a bundled tour: a walkthrough this build ships, with its own
+    /// sample data and its own filters.
+    ///
+    /// A tour reads no `config.toml` and no `filters.toml`, so it shows the
+    /// same thing on every machine. `--list-demos` names the tours in this
+    /// build.
+    //
+    // Refused beside `--set`, `--emit`, `--filter-path`, `--batch`, a PATH
+    // argument and the print commands, by `Config::check_demo` and not by
+    // clap's `conflicts_with`: clap would exit 2 with its own usage error,
+    // and a refusal that names the conflict in recon's words exits 1 like
+    // every other refusal here (#143). (#674)
+    #[arg(long, value_name = "NAME")]
+    pub demo: Option<String>,
+
+    /// Name the tours this build ships, and exit.
+    //
+    // A print command in every way that matters — stdout, no session, and
+    // no file read — which is why `check_demo` refuses it beside the other
+    // three. (#674)
+    #[arg(long)]
+    pub list_demos: bool,
+
     /// The colours successive filters take, or `None` to use the compiled-in
     /// palette. See [`FiltersConfig::palette`].
     ///
@@ -1027,6 +1050,17 @@ pub enum ConfigError {
     /// the same set: one asks for it listed, the other for it gone, and
     /// neither wins silently.
     ConflictsWithUnlist { flag: &'static str, name: String },
+    /// A `--demo` or `--list-demos` start beside a flag that cannot stand
+    /// beside it (#674). Refused rather than dropped: a flag that would have
+    /// meant something is named, with the reason it cannot mean it here.
+    TourWith {
+        asked: &'static str,
+        flag: &'static str,
+        why: &'static str,
+    },
+    /// `--demo` naming no tour this build ships (#674). `known` is every
+    /// tour it does ship, for the message.
+    UnknownTour { name: String, known: Vec<String> },
     /// `--hide-pane` or `[layout] hide_panes` naming all three panes (#300).
     /// Refused rather than corrected: a window with no pane has nothing to
     /// press, and quietly showing one would ignore what was asked.
@@ -1165,6 +1199,20 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::FollowNeedsOneFile => write!(f, "{FOLLOW_NEEDS_ONE_FILE}"),
+            Self::TourWith { asked, flag, why } => {
+                write!(f, "{asked} cannot be used with {flag}: {why}")
+            }
+            Self::UnknownTour { name, known } => {
+                if known.is_empty() {
+                    write!(f, "unknown tour {name:?}; this build ships no tours")
+                } else {
+                    write!(
+                        f,
+                        "unknown tour {name:?}; this build ships: {}",
+                        known_list(known)
+                    )
+                }
+            }
             Self::DashNeedsLines => write!(
                 f,
                 "- is lines and applies to --emit lines; for a list of files, use --files-from -"
@@ -1547,6 +1595,83 @@ impl Config {
         // `--files-from`, or the current directory, itself.
         if self.follow && std::path::Path::new(self.path_or_current_dir()).is_dir() {
             return Err(ConfigError::FollowNeedsOneFile);
+        }
+        Ok(())
+    }
+
+    /// Refuse a `--demo` or `--list-demos` start that cannot mean what it
+    /// says (#674). Both are answered before anything is read — a tour reads
+    /// no `config.toml` and no set file — so a flag that would have meant
+    /// something is refused by name, in the shape every other refusal here
+    /// takes, instead of being dropped in silence.
+    ///
+    /// Called from `startup::start`, above the first file is read.
+    pub fn check_demo(&self) -> Result<(), ConfigError> {
+        let asked = if self.demo.is_some() {
+            "--demo"
+        } else if self.list_demos {
+            "--list-demos"
+        } else {
+            return Ok(());
+        };
+        let refused =
+            |flag: &'static str, why: &'static str| ConfigError::TourWith { asked, flag, why };
+
+        // One question, two answers: `--list-demos` names the tours and
+        // exits, `--demo` runs one.
+        if self.demo.is_some() && self.list_demos {
+            return Err(refused(
+                "--list-demos",
+                "it names the tours and exits, and --demo runs one",
+            ));
+        }
+
+        // A print command writes a report to stdout and ends the run, so a
+        // tour beside one would never start.
+        for (given, flag) in [
+            (self.print_editor_config.is_some(), "--print-editor-config"),
+            (self.print_keymap.is_some(), "--print-keymap"),
+            (self.print_startup.is_some(), "--print-startup"),
+        ] {
+            if given {
+                return Err(refused(flag, "it prints a report and ends the run"));
+            }
+        }
+
+        if self.demo.is_some() {
+            // `--batch` before `--emit`: `from_args` gives a batch run an
+            // `--emit lines` of its own (#439), and the flag the reader
+            // typed is the one worth naming.
+            let conflicts = [
+                (
+                    !self.set.is_empty(),
+                    "--set",
+                    "a tour carries its own filters and reads no set file",
+                ),
+                (
+                    self.batch,
+                    "--batch",
+                    "a tour runs in the terminal, which batch mode does not have",
+                ),
+                (
+                    self.filter_path.is_some(),
+                    "--filter-path",
+                    "a tour reads no set files",
+                ),
+                (
+                    self.emit.is_some(),
+                    "--emit",
+                    "a tour is a session on the screen and emits nothing",
+                ),
+                (
+                    self.path.is_some(),
+                    "PATH",
+                    "a tour opens its own sample file",
+                ),
+            ];
+            if let Some((_, flag, why)) = conflicts.into_iter().find(|(given, _, _)| *given) {
+                return Err(refused(flag, why));
+            }
         }
         Ok(())
     }
@@ -3689,6 +3814,82 @@ mod tests {
                 .to_string();
             assert!(err.contains("defaults"), "{word}: {err}");
         }
+    }
+
+    // ---- --demo and --list-demos (#674) ----------------------------------
+
+    #[test]
+    fn demo_takes_a_name_and_list_demos_takes_none() {
+        let demo = parse_clean(["recon", "--demo", "filter-stack"]).expect("parses");
+        assert_eq!(demo.demo.as_deref(), Some("filter-stack"));
+        assert!(!demo.list_demos);
+
+        let listed = parse_clean(["recon", "--list-demos"]).expect("parses");
+        assert!(listed.list_demos);
+        assert_eq!(listed.demo, None);
+
+        let plain = parse_clean(["recon"]).expect("parses");
+        assert_eq!(plain.demo, None);
+        assert!(!plain.list_demos);
+    }
+
+    /// A flag that would have meant something beside a tour is refused by
+    /// name, with the reason, rather than dropped in silence (#674).
+    #[test]
+    fn demo_refuses_every_flag_it_cannot_honour() {
+        let cases: Vec<(Vec<&str>, &str)> = vec![
+            (vec!["--set", "work"], "--set"),
+            (vec!["--emit", "lines"], "--emit"),
+            (vec!["--filter-path", "."], "--filter-path"),
+            (vec!["--batch"], "--batch"),
+            (vec!["app.log"], "PATH"),
+        ];
+        for (args, flag) in cases {
+            let mut line = vec!["recon", "--demo", "filter-stack"];
+            line.extend(args);
+            let config = parse_clean(line.iter().copied()).expect("parses");
+            let err = config.check_demo().expect_err("must refuse").to_string();
+            assert!(err.contains(flag), "{flag}: {err}");
+            assert!(err.contains("--demo"), "names what asked: {err}");
+            assert!(err.contains(':'), "gives a reason: {err}");
+        }
+    }
+
+    /// The print commands write a report and end the run, so a tour beside
+    /// one never starts (#674).
+    #[test]
+    fn a_tour_refuses_the_print_commands() {
+        for flag in ["--print-editor-config", "--print-keymap", "--print-startup"] {
+            let demo = parse_clean(["recon", "--demo", "filter-stack", flag])
+                .expect("parses")
+                .check_demo()
+                .expect_err("must refuse")
+                .to_string();
+            assert!(demo.contains(flag), "{flag}: {demo}");
+
+            let listed = parse_clean(["recon", "--list-demos", flag])
+                .expect("parses")
+                .check_demo()
+                .expect_err("must refuse")
+                .to_string();
+            assert!(listed.contains(flag), "{flag}: {listed}");
+        }
+    }
+
+    #[test]
+    fn the_two_tour_flags_refuse_each_other() {
+        let config =
+            parse_clean(["recon", "--demo", "filter-stack", "--list-demos"]).expect("parses");
+        let err = config.check_demo().expect_err("must refuse").to_string();
+        assert!(err.contains("--list-demos"), "{err}");
+    }
+
+    /// Nothing to refuse on any other start, so a broken `config.toml` and a
+    /// conflict between two ordinary flags keep their own paths.
+    #[test]
+    fn an_ordinary_start_is_not_checked_against_the_tours() {
+        let config = parse_clean(["recon", "--batch", "--set", "work", "app.log"]).expect("parses");
+        config.check_demo().expect("nothing to refuse");
     }
 
     // ---- the filter palette ----------------------------------------------

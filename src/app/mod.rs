@@ -41,6 +41,7 @@ use crate::startup::Startup;
 use crate::{clipboard, document, editor, emit, filter, filtersets, panes, scan, widgets};
 use color_eyre::Result;
 use ratatui::prelude::{Backend, Rect, Terminal};
+use std::path::PathBuf;
 use std::time::Instant;
 // Imported rather than left qualified: `App`'s own fields are typed with these
 // three, so every mention of them in the struct and in `render` would otherwise
@@ -383,6 +384,9 @@ pub struct App<'a> {
     scanned: u64,
     /// The tour being replayed, when demo mode is on (#672).
     demo: Option<demo::Player>,
+    /// The directory a tour's own sample file was written to (#674), which
+    /// the session removes when it ends. `None` for every other session.
+    demo_dir: Option<PathBuf>,
 }
 
 /// Where the file view's jobs run: worker threads, or the caller's own
@@ -566,6 +570,7 @@ impl App<'_> {
             opened: 0,
             scanned: 0,
             demo: None,
+            demo_dir: None,
         };
         // `--hide`: on the document before `sync_document`, which carries
         // the mode across into the document it builds for the loaded file.
@@ -574,8 +579,11 @@ impl App<'_> {
         }
         app.loading.spooling.dir = config.spool_dir(app.home.as_deref());
         // `--follow FILE` (#493): before the load, whose end starts the tail.
-        // `main` refused a directory before the terminal came up.
-        if config.follow && argument.is_file() {
+        // `main` refused a directory before the terminal came up. Not in demo
+        // mode (#674): a tour runs on its own file in a temporary directory,
+        // and must not start a tail on the reader's own files whatever the
+        // command line said.
+        if config.follow && startup.demo.is_none() && argument.is_file() {
             app.following.start_with(argument.to_path_buf());
             app.explorer.set_followed(app.following.files());
         }
@@ -595,6 +603,16 @@ impl App<'_> {
             // loading *that* would silently open some other file in response
             // to a typo. Reporting the argument is what recon already does.
             _ => app.open_view(argument, Extent::Full, Landing::Top),
+        }
+        // `--demo NAME` (#674): the tour's own file, written to a temporary
+        // directory before the session started, replaces whatever the
+        // command line named — `--demo` refuses a PATH argument, so there is
+        // nothing of the reader's left to show. The player takes the focus,
+        // mode and file this leaves it, so a step back restores them.
+        if let Some(demo) = startup.demo.as_ref() {
+            app.demo_dir = Some(demo.dir.clone());
+            app.open_view(&demo.file, Extent::Full, Landing::Top);
+            app.start_demo(demo.tour.clone());
         }
         app
     }
@@ -656,6 +674,12 @@ impl App<'_> {
             self.opened,
             self.scanned,
         );
+        // A tour's own sample file goes with the session that wrote it
+        // (#674), before the error below is returned: a session that failed
+        // is over too, and its directory is litter either way.
+        if let Some(dir) = self.demo_dir.take() {
+            crate::tours::remove_demo_dir(&dir);
+        }
         looped?;
         Ok(self.exit())
     }

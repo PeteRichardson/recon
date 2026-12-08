@@ -32,6 +32,10 @@ pub struct Startup {
     pub(crate) table: std::sync::Arc<crate::views::cycle::Table>,
     /// Sets read from each `filters.toml`, in pane order (#128, #46).
     pub filter_sets: Vec<LoadedSet>,
+    /// The tour `--demo NAME` asked for, with its own sample file already
+    /// written to a temporary directory (#674). `None` for every other
+    /// start: a session that is not a tour reads the reader's own config.
+    pub demo: Option<crate::tours::Demo>,
     /// Whether listings draw filetype icons (#512). Off until `main`
     /// resolves the setting against the host terminal, which a test never
     /// does: its rows stay exactly as they were.
@@ -50,6 +54,7 @@ impl From<Config> for Startup {
             warnings: Vec::new(),
             table: std::sync::Arc::new(table),
             filter_sets: Vec::new(),
+            demo: None,
             icons: crate::filetype::Icons::Off,
         }
     }
@@ -115,11 +120,52 @@ impl std::error::Error for LoadErrors {}
 ///
 /// # Errors
 ///
-/// A flag combination clap cannot express, an unreadable `config.toml` or
+/// A flag combination clap cannot express, a `--demo` or `--list-demos`
+/// start beside a flag it cannot honour, an unreadable `config.toml` or
 /// `filters.toml`, a `[keymap]` recon cannot obey, or a `--set`, `--list`
 /// or `--unlist` naming a set no file defines.
 pub fn start() -> Result<Start> {
     let mut config = Config::from_args()?;
+
+    // Before anything is read, and before the tour below starts: a flag a
+    // tour cannot honour is refused by name rather than dropped (#674).
+    config.check_demo()?;
+
+    // `--demo NAME` (#674), above everything else that reads a file. A tour
+    // carries its own filters and its own sample data and reads neither
+    // `config.toml` nor the set files, so the same act runs on a machine
+    // with a full config as on one with none — and a config recon cannot
+    // obey must not stop it. `check_demo` has already refused every flag a
+    // tour cannot honour.
+    if let Some(name) = &config.demo {
+        let tour = crate::tours::builtin_named(name).ok_or_else(|| {
+            crate::config::ConfigError::UnknownTour {
+                name: name.clone(),
+                known: crate::tours::builtin_tours()
+                    .iter()
+                    .map(|tour| tour.name.clone())
+                    .collect(),
+            }
+        })?;
+        // Before the terminal is taken, like every other refusal: a tour that
+        // cannot write its own sample file has nowhere to run from.
+        let demo = crate::tours::Demo::start(tour)?;
+        let mut startup = Startup::from(config);
+        startup.demo = Some(demo);
+        return Ok(Start::Run(Box::new(startup)));
+    }
+
+    // `--list-demos` (#674), and the one print command that reads nothing:
+    // the tours are compiled into the binary, so this prints before
+    // `config.toml` is opened and for the reason `--print-editor-config`
+    // does (#191).
+    if config.list_demos {
+        return Ok(Start::Print {
+            stdout: crate::tours::print_list(),
+            warnings: Vec::new(),
+            failed: false,
+        });
+    }
 
     // Before `config.toml` and the filter sets are read, not after: this
     // command prints an `[editor]` stanza and exits, and it uses nothing from
@@ -274,6 +320,7 @@ pub fn start() -> Result<Start> {
         warnings,
         table: std::sync::Arc::new(table),
         filter_sets,
+        demo: None,
         icons: crate::filetype::Icons::Off,
     })))
 }

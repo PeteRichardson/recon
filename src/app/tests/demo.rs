@@ -401,3 +401,50 @@ fn steps_run_one_at_a_time_as_their_pause_elapses() {
     assert_eq!(filters_on(&run.app), 1, "the first step ran");
     assert!(!run.demo().act_done(), "the act is still mid-run");
 }
+
+// ---- the `--demo` start (#674) ------------------------------------------
+
+/// `startup::start` hands the app a tour with its sample file already
+/// written, and the app opens that file and starts the tour on it: the
+/// reader's own argument named nothing, since `--demo` refuses one.
+#[test]
+fn the_demo_start_opens_the_tours_own_file() {
+    let tour = tours::parse(design_tour()).expect("the tour must load");
+    let demo = crate::tours::Demo::start(tour).expect("the sample file must be written");
+    let mut startup = Startup::from(Config::default());
+    startup.demo = Some(demo);
+
+    let app = App::new(&startup);
+    let player = app.demo().expect("a demo");
+    assert_eq!(player.name(), "filter-stack");
+    assert_eq!(player.act_count(), 4);
+    assert_eq!(player.act_index(), 0, "frozen before its first act");
+    assert!(
+        app.view.filename().ends_with("api.log"),
+        "the tour's own file is on screen: {:?}",
+        app.view.filename()
+    );
+    crate::tours::remove_demo_dir(&app.demo_dir.clone().expect("a demo directory"));
+}
+
+/// `--follow` is off in demo mode whatever the command line said: a tour
+/// must not start a tail on the reader's own files (#674).
+#[test]
+fn the_demo_start_does_not_follow() {
+    let tour = tours::parse(design_tour()).expect("the tour must load");
+    let demo = crate::tours::Demo::start(tour).expect("the sample file must be written");
+    let followed = fixture_path("demo_follow_target", "09:00:14 INFO  http GET /x 200");
+    let mut startup = Startup::from(Config {
+        follow: true,
+        path: Some(followed.display().to_string()),
+        ..Config::default()
+    });
+    startup.demo = Some(demo);
+
+    let app = App::new(&startup);
+    assert!(
+        !app.following.files().contains(&followed),
+        "a tour follows nothing of the reader's"
+    );
+    crate::tours::remove_demo_dir(&app.demo_dir.clone().expect("a demo directory"));
+}

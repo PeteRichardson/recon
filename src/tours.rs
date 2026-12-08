@@ -1,4 +1,5 @@
-//! The tour file format and its loader (#671).
+//! The tour file format and its loader (#671), the tours this build ships
+//! (#674), and the sample file a tour carries (#674).
 //!
 //! A tour is one TOML file: `[demo]` for the tour, `[demo.file]` for its
 //! own sample data, and `[[demo.acts]]` for the acts. The loader parses it
@@ -6,11 +7,18 @@
 //! shape the keymap loader uses: an unknown name stops the tour before the
 //! first act, and names the tour, the act, and the step.
 //!
+//! The built-in tours are compiled into the binary with `include_str!`, so
+//! `recon --demo <name>` and `recon --list-demos` read no file on the
+//! reader's machine. [`Demo`] is a tour whose sample file has been written
+//! to a temporary directory, ready for the app to open.
+//!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md`, "A step is a
-//! command, not a key".
+//! command, not a key" and "A tour is self-contained".
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
+use std::path::PathBuf;
+use std::sync::LazyLock;
 
 use crate::commands::Argument;
 use crate::filter::Sense;
@@ -18,7 +26,7 @@ use crate::keymap::ActionId;
 
 /// One tour file, parsed and validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tour {
+pub struct Tour {
     pub(crate) name: String,
     pub(crate) title: String,
     pub(crate) summary: String,
@@ -30,21 +38,21 @@ pub(crate) struct Tour {
 
 /// The tour's own sample data: a name for the file and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct TourFile {
+pub struct TourFile {
     pub(crate) path: String,
     pub(crate) text: String,
 }
 
 /// One act: a caption, and the steps the player runs before it freezes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Act {
+pub struct Act {
     pub(crate) caption: String,
     pub(crate) steps: Vec<String>,
 }
 
 /// Why a tour file was refused.
 #[derive(Debug)]
-pub(crate) enum TourError {
+pub enum TourError {
     /// Not valid TOML, or a shape the schema does not define: an unknown
     /// key, a missing table or field.
     Parse { source: toml::de::Error },
@@ -82,7 +90,7 @@ impl std::error::Error for TourError {}
 /// The file is text, not a path: built-in tours carry their text inside
 /// the binary with `include_str!`, so the reader's machine reads no file
 /// at all.
-pub(crate) fn parse(text: &str) -> Result<Tour, TourError> {
+pub fn parse(text: &str) -> Result<Tour, TourError> {
     let raw: RawTour = toml::from_str(text).map_err(|source| TourError::Parse { source })?;
     let demo = raw.demo;
 
@@ -165,6 +173,11 @@ fn step_problem(act: usize, step: &str) -> Option<String> {
             None
         };
     }
+    // A tour runs on the reader's machine, and a step that acts on it there
+    // is refused before the first act (#674).
+    if let Some(problem) = hand_off_problem(act, step, command) {
+        return Some(problem);
+    }
     if command.argument == Argument::None {
         if argument.is_empty() {
             return None;
@@ -201,6 +214,35 @@ pub(crate) fn filter_sense(action: Option<ActionId>) -> Option<Sense> {
     })
 }
 
+/// The actions a tour must not run (#674), each of them a step that would
+/// act outside the tour's own session: the reader's editor, another app,
+/// their clipboard, or a file that grows while they read it. The design's
+/// "Demo mode is a mode of the app, not a second app" — a tour must not open
+/// an editor or write to the clipboard on the reader's machine.
+///
+/// `--emit` and `--batch` need no row here: neither is a command the palette
+/// can run, and `Config::check_demo` refuses both beside `--demo`. The
+/// session's own emit is off with them, and `global.demo.quit` ends it
+/// emitting nothing (#673).
+const HANDED_OFF: &[ActionId] = &[
+    ActionId::GlobalEditorProject,
+    ActionId::GlobalHandOff,
+    ActionId::GlobalYank,
+    ActionId::GlobalFollow,
+];
+
+/// Why `command` is refused as a step of a tour, and `None` when it is one
+/// a tour may run.
+fn hand_off_problem(act: usize, step: &str, command: &crate::commands::Command) -> Option<String> {
+    let action = command
+        .action()
+        .filter(|action| HANDED_OFF.contains(action))?;
+    Some(format!(
+        "act {act}, step {step:?}: a tour does not run {}, which acts on the machine the reader is on",
+        action.name()
+    ))
+}
+
 /// Every name a step may carry: the palette's commands, by each of their
 /// names — the short names (`goto`, `include`) and the keymap action names
 /// (`global.toggle.hide`, `filters.include`), one namespace (ADR 0011).
@@ -210,6 +252,161 @@ fn known_step_names() -> Vec<String> {
         .flat_map(|command| command.names.iter().map(ToString::to_string))
         .collect()
 }
+
+//===================================================================================
+// The tours this build ships (#674)
+
+/// Every tour file compiled into this binary, in the order `--list-demos`
+/// lists them.
+///
+/// Each entry is one tour file, read with `include_str!`, so a tour travels
+/// in the binary: no path to install, no config to read, no network. The
+/// file's own `[demo] name` is the name `--demo` asks for.
+///
+/// Empty in this build. The first three tours are #675, and the first entry
+/// added here is a tour the reader can run from that commit on.
+const BUILTIN: &[&str] = &[];
+
+/// Every tour this build ships, in the order `--list-demos` lists them.
+///
+/// # Panics
+///
+/// A built-in file that will not parse. That is a fault in this build and
+/// not in the reader's data, so it fails as loudly as a fault here can; the
+/// alternative is a `--list-demos` that silently drops a tour. A tour file
+/// added to [`BUILTIN`] is checked by `demo_every_builtin_tour_loads`, so
+/// this cannot reach a commit that passes the tests.
+pub(crate) fn builtin_tours() -> &'static [Tour] {
+    static TOURS: LazyLock<Vec<Tour>> = LazyLock::new(|| {
+        BUILTIN
+            .iter()
+            .map(|text| parse(text).expect("a built-in tour must load"))
+            .collect()
+    });
+    &TOURS
+}
+
+/// The tour named `name`, or `None` when this build ships no such tour.
+pub(crate) fn builtin_named(name: &str) -> Option<Tour> {
+    builtin_tours()
+        .iter()
+        .find(|tour| tour.name == name)
+        .cloned()
+}
+
+/// What `--list-demos` prints (#674): each tour's name with its title and
+/// summary under it, and one line when the build ships no tour at all.
+///
+/// The names are aligned, which is the one thing a list of names read down
+/// a column needs; the text after them is not, and wrapping it to the
+/// terminal's width would put the summary in a place no `--list-demos` can
+/// see the width of.
+pub(crate) fn print_list() -> String {
+    let tours = builtin_tours();
+    let Some(longest) = tours.iter().map(|tour| tour.name.len()).max() else {
+        return "This build ships no tours.\n".to_string();
+    };
+    let mut out = String::new();
+    for tour in tours {
+        let _ = writeln!(
+            out,
+            "{:<width$}  {}",
+            tour.name,
+            tour.title,
+            width = longest + 2
+        );
+        let _ = writeln!(out, "{:width$}  {}", "", tour.summary, width = longest + 2);
+    }
+    out
+}
+
+//===================================================================================
+// A tour ready to run (#674)
+
+/// A tour whose own sample file has been written to a temporary directory,
+/// ready for the app to open.
+///
+/// The design's "A tour is self-contained": the `[demo.file]` text is
+/// materialised when the tour starts, so the tour runs on its own data and
+/// never on a file of the reader's.
+pub struct Demo {
+    /// The tour the reader asked for.
+    pub tour: Tour,
+    /// Where its sample file is. The app opens this.
+    pub file: PathBuf,
+    /// The directory `file` is in, and the only thing a session removes
+    /// when it ends.
+    pub dir: PathBuf,
+}
+
+/// Which call to [`Demo::start`] this is in this process. Two tours in one
+/// process must not share the directory one of them removes when its session
+/// ends.
+static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Demo {
+    /// Write the tour's sample file to a directory of its own under the
+    /// system's temporary directory, and hand back the pair.
+    ///
+    /// # Errors
+    ///
+    /// The directory could not be made, or the file not written. The session
+    /// has not started, so this reaches a screen the reader can read.
+    pub fn start(tour: Tour) -> color_eyre::Result<Demo> {
+        // The number is for two tours started in one process, which is what
+        // the test harness does: without it they would share a directory, and
+        // the first one to finish would remove the file the second is reading.
+        let nth = STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "recon-demo-{}-{nth}-{}",
+            std::process::id(),
+            safe_name(&tour.name)
+        ));
+        std::fs::create_dir_all(&dir)?;
+        // The name is the tour's own, and a tour file is written by someone
+        // authoring a tour, not by the reader — but the path is joined here,
+        // so `path = "../.zshrc"` in a tour file stops being a path out of
+        // the directory this function made.
+        let file = dir.join(safe_name(&tour.file.path));
+        std::fs::write(&file, tour.file.text.as_bytes())?;
+        Ok(Demo { tour, file, dir })
+    }
+}
+
+/// Remove a tour's temporary directory, when the session that made it ends.
+///
+/// Every failure ignored: a directory left behind in the temporary directory
+/// is not worth a second error on the way out, and the session is already
+/// ending.
+pub fn remove_demo_dir(dir: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `text` as a single path component that keeps its extension: every
+/// character that is not a letter, a digit, `-`, `_` or `.` becomes `-`. The
+/// dot stays so a tour's `api.log` is still a log the file view can name a
+/// grammar for; a name of nothing but dots, or one that starts with two of
+/// them, would be the directory itself or a way out of it, so those become
+/// `demo`.
+fn safe_name(text: &str) -> String {
+    let safe: String = text
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    if safe.is_empty() || safe.starts_with("..") || safe.trim_matches('.').is_empty() {
+        "demo".to_string()
+    } else {
+        safe
+    }
+}
+
+//===================================================================================
 
 /// The file's shape, exactly as the schema defines it. Unknown keys are
 /// refused, as `config.rs` refuses them: a typo in a tour the reader runs
@@ -406,5 +603,99 @@ steps = ["global.toggle.hide"]
             message.contains("Open the log."),
             "names the caption: {message}"
         );
+    }
+
+    // ---- what this build ships (#674) ---------------------------------------
+
+    /// Every tour in [`BUILTIN`] loads. A built-in file that does not would
+    /// make `builtin_tours` panic on the first `--list-demos`, so the fault
+    /// belongs here, where it names the file.
+    #[test]
+    fn demo_every_builtin_tour_loads() {
+        for tour in super::builtin_tours() {
+            assert!(
+                !tour.acts.is_empty(),
+                "{name} has no acts",
+                name = tour.name
+            );
+            assert!(
+                !tour.file.text.is_empty(),
+                "{} carries no sample data",
+                tour.name
+            );
+        }
+    }
+
+    /// A name this build ships no tour for finds none, and the message the
+    /// start builds from it says so. With no tours in this build, every name
+    /// is unknown.
+    #[test]
+    fn demo_an_unknown_name_finds_no_tour() {
+        assert!(super::builtin_named("filter-stack").is_none());
+        let err = crate::config::ConfigError::UnknownTour {
+            name: "filter-stack".to_string(),
+            known: Vec::new(),
+        };
+        let message = err.to_string();
+        assert!(message.contains("filter-stack"), "{message}");
+        assert!(message.contains("no tours"), "{message}");
+    }
+
+    #[test]
+    fn demo_the_list_says_so_when_the_build_ships_no_tour() {
+        let listing = super::print_list();
+        assert!(listing.contains("no tours"), "{listing}");
+    }
+
+    // ---- a tour's own sample file (#674) ------------------------------------
+
+    #[test]
+    fn demo_the_sample_file_is_written_to_a_directory_of_its_own() {
+        let tour = parse(demo_filter_stack()).expect("the design's tour must load");
+        let demo = super::Demo::start(tour).expect("the temporary directory must be writable");
+        assert_eq!(
+            demo.file.file_name().and_then(std::ffi::OsStr::to_str),
+            Some("api.log")
+        );
+        assert_eq!(
+            demo.dir,
+            demo.file.parent().expect("a file has a directory")
+        );
+        let written = std::fs::read_to_string(&demo.file).expect("the sample file must be there");
+        assert!(written.contains("/healthz"), "{written}");
+        super::remove_demo_dir(&demo.dir);
+        assert!(!demo.dir.exists(), "the session's directory goes with it");
+    }
+
+    /// A tour file is authored, not typed by the reader, but its `path` is
+    /// joined to the directory [`super::Demo::start`] makes: a name that
+    /// could escape it becomes a plain file name inside it.
+    #[test]
+    fn demo_a_sample_file_name_cannot_leave_its_directory() {
+        let text = demo_filter_stack().replace("path = \"api.log\"", "path = \"../../etc/passwd\"");
+        let tour = parse(&text).expect("the tour must load");
+        let demo = super::Demo::start(tour).expect("the temporary directory must be writable");
+        assert_eq!(demo.file.parent(), Some(demo.dir.as_path()));
+        super::remove_demo_dir(&demo.dir);
+    }
+
+    // ---- what a tour does not run (#674) ------------------------------------
+
+    /// A step that would act on the reader's own machine is refused before
+    /// the first act, in the loader's own shape: the tour, the act and the
+    /// step named.
+    #[test]
+    fn demo_a_step_that_leaves_the_tour_fails() {
+        for step in [
+            "global.editor.project",
+            "global.handoff",
+            "global.yank",
+            "global.follow",
+        ] {
+            let err = parse(&demo_tour(step)).expect_err("must refuse");
+            let message = err.to_string();
+            assert!(message.contains(step), "{step}: {message}");
+            assert!(message.contains("act 1"), "{step}: {message}");
+        }
     }
 }

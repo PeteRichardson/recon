@@ -1,6 +1,7 @@
-//! The replay engine (#672) and the reader controls (#673): a tour runs
-//! act by act, freezes at each act boundary, and the reader moves through
-//! it with the three demo keys — next, back, quit.
+//! The replay engine (#672), the reader controls (#673) and the `--demo`
+//! start that puts a tour on the screen (#674): a tour runs act by act,
+//! freezes at each act boundary, and the reader moves through it with the
+//! three demo keys — next, back, quit.
 //!
 //! A step is a command, not a key: every step goes to `run_command`, the
 //! palette's own entry, so an action name runs the way the palette runs
@@ -11,15 +12,16 @@
 //! The run advances one step at a time: `demo_tick`, on the render loop's
 //! wake, runs the step whose pause has elapsed, and a key during a run
 //! skips to the end of the act (`demo_skip_to_end_of_act`, taken in
-//! `dispatch_event`). At the boundary the controls take the key
-//! (#673): `global.demo.next` runs the next act, `global.demo.prev`
+//! `dispatch_event`). At the boundary the controls take the key (#673):
+//! `global.demo.next` runs the next act, `global.demo.prev`
 //! rebuilds the state before it by replay, and `global.demo.quit` ends
-//! the session emitting nothing. The `--demo` start that puts a tour on
-//! the screen (#674) is not built yet, so `start_demo` stays test-only.
+//! the session emitting nothing. A step that would leave the tour — the
+//! reader's editor, another app, the clipboard, a tail on a file that
+//! grows — is refused at load (#674).
 //!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md` — "Acts freeze;
-//! the reader drives", "Going back is a replay, not a snapshot" and "A
-//! step is a command, not a key".
+//! the reader drives", "Going back is a replay, not a snapshot", "A
+//! step is a command, not a key" and "A tour is self-contained".
 
 use super::App;
 use super::AppState;
@@ -35,8 +37,12 @@ use std::time::{Duration, Instant};
 
 /// The pause between two steps of one act: the pace a reader follows the
 /// act at. Tuned for reading what a step did, not a typewriter effect —
-/// the step lands, the pause is for reading it, then the next lands.
-#[cfg(test)]
+/// the step lands, the pause is for reading it, then the next lands. A
+/// second is slow enough to read a filter commit and short enough that a
+/// four-act tour is not a wait.
+///
+/// The headless harness sets it to zero to read at the pace of its
+/// assertions (#672).
 pub(super) const STEP_PAUSE: Duration = Duration::from_millis(1_000);
 
 /// Where a tour run has got to: which act it stands in, how far into it,
@@ -69,7 +75,6 @@ impl Player {
     /// A tour, frozen before its first act. The starting state — focus,
     /// mode, file — is a placeholder here: `App::start_demo`, the only
     /// caller, replaces all three with what the app actually holds.
-    #[cfg(test)]
     pub(super) fn start(tour: Tour) -> Self {
         Player {
             tour,
@@ -202,10 +207,10 @@ impl App<'_> {
     }
 
     /// Start a tour: the player takes it, frozen before its first act.
-    /// The app is already showing the tour's file — materialising the
-    /// tour's own sample data is the `--demo` start's job (#674) — and the
-    /// focus, mode and file it holds are what a step back restores (#673).
-    #[cfg(test)]
+    /// The app is already showing the tour's file — `App::new` opens it
+    /// after `startup::start` wrote the tour's own sample data to a
+    /// temporary directory (#674) — and the focus, mode and file it holds
+    /// are what a step back restores (#673).
     pub(super) fn start_demo(&mut self, tour: Tour) {
         let mut player = Player::start(tour);
         player.start_focus = self.focus;
