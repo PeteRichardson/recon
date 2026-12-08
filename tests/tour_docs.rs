@@ -13,23 +13,28 @@ fn repo_root() -> &'static Path {
 
 fn read(relative: &str) -> String {
     std::fs::read_to_string(repo_root().join(relative))
-        .unwrap_or_else(|e| panic!("read {}: {e}", &repo_root().join(relative).display()))
+        .unwrap_or_else(|e| panic!("read {}: {e}", repo_root().join(relative).display()))
 }
 
 const README: &str = include_str!("../README.md");
+
+/// The body of the README section under `## {heading}`, up to the next
+/// `## ` heading or the end of the file.
+fn readme_section(heading: &str) -> &'static str {
+    let rest = README
+        .split_once(&format!("\n## {heading}\n"))
+        .unwrap_or_else(|| panic!("README has no `## {heading}` heading"))
+        .1;
+    rest.split_once("\n## ")
+        .map_or(rest, |(section, _)| section)
+}
 
 /// A reader following the README alone can find and run the first tour:
 /// the Quick Start names `recon --demo filter-stack` as a way to see recon
 /// work without a log of their own.
 #[test]
 fn the_readme_quick_start_leads_to_a_tour() {
-    let quick_start = README
-        .split_once("\n## Quick Start\n")
-        .expect("README has no `## Quick Start` heading")
-        .1
-        .split_once("\n## ")
-        .map(|(section, _)| section)
-        .unwrap_or(README);
+    let quick_start = readme_section("Quick Start");
     assert!(
         quick_start.contains("recon --demo filter-stack"),
         "the Quick Start does not show `recon --demo filter-stack`"
@@ -41,13 +46,7 @@ fn the_readme_quick_start_leads_to_a_tour() {
 /// them the way they meet every other feature.
 #[test]
 fn the_readme_features_list_the_tours() {
-    let features = README
-        .split_once("\n## Features\n")
-        .expect("README has no `## Features` heading")
-        .1
-        .split_once("\n## ")
-        .map(|(section, _)| section)
-        .unwrap_or(README);
+    let features = readme_section("Features");
     assert!(
         features.contains("--demo"),
         "the Features list does not name `--demo`"
