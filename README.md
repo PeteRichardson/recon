@@ -172,6 +172,11 @@ motions throughout.
   what you found on stdout when you quit. With `-b`, recon skips the TUI
   and applies `--set` filters straight to the input. See
   [Emitting the result](#emitting-the-result) and [Batch mode](#batch-mode).
+- **The tool teaches itself** — `recon --demo filter-stack` runs a guided
+  tour: recon acts out each step of the filter stack on its own sample data,
+  then freezes and waits for your key. `recon --list-demos` names the tours
+  this build ships. A tour carries its own data and its own filters, so it
+  never reads your config, and `q` leaves it without emitting anything.
 - **Your keys, not ours** — any key can be rebound in a `[keymap]` stanza of
   `config.toml`, and `--print-keymap` prints the keymap in force, ready to
   edit. See [Configuring the keymap](#configuring-the-keymap).
@@ -287,6 +292,10 @@ The file opens in the centre pane with its directory listed on the left. Then:
 | `!` | Disable all filters — the whole file returns |
 | `q` | Quit |
 | `Q` | Quit without emitting — the same as `q` unless `--emit` was given |
+
+No log at hand? Run `recon --demo filter-stack`. A guided tour acts the
+filter stack out on sample data, and the screen waits as long as you need.
+`recon --list-demos` names the tours this build ships.
 
 ---
 
