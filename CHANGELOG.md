@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.14.0 — 2026-12-08
+
+This release adds guided tours: short lessons that run inside recon and teach its main ideas one step at a time.
+
+### Features
+
+- **Three guided tours teach recon with no log or config of your own.** Before, the only way to see recon work was to open a log of your own or watch the GIFs in the book. Now `recon --demo <name>` starts a tour that runs inside recon, with its own sample log and its own filters. It needs no file, no config and no network, and your config cannot change it. `recon --list-demos` lists the tours: `filter-stack` (the filter stack), `hide-mode` (hide mode and true line numbers) and `search-promote` (a search that you change into a filter). `--demo` and `--list-demos` refuse `--set`, `--emit`, `--filter-path`, `--batch` and a PATH argument, and say why. ([#675](https://github.com/PeteRichardson/recon/issues/675), [#674](https://github.com/PeteRichardson/recon/issues/674))
+- **You step through a tour at your own speed.** A tour runs one act at a time and stops at the end of each act. Press `Enter`, `space`, `l` or `Right` for the next act. Press `h` or `Left` to go back: recon replays the earlier acts to rebuild the state. Press `q` to leave. A key that you press during an act runs the rest of the act at once. The keys are in the help overlay, and a `[keymap]` line can change them. ([#673](https://github.com/PeteRichardson/recon/issues/673))
+- **The status line shows what happened, what comes next, and the controls.** When a tour stops, the first status row tells you the result of the act. The second row shows the act count, the keys of the next act (for example `Enter next: f x DEBUG <Enter>`) and the three controls. The last act says that the tour is done. ([#683](https://github.com/PeteRichardson/recon/issues/683), [#682](https://github.com/PeteRichardson/recon/issues/682))
+- **Some acts ask you to make the change yourself.** An act can ask you to type the keys, then wait until the change is on screen. recon checks the result, not the keys, so your own key bindings or the command palette also complete the act. The next-act key skips the act and makes the change for you. In `filter-stack`, act 3 asks you to type `f x /healthz <Enter>`. ([#685](https://github.com/PeteRichardson/recon/issues/685))
+- **The focused pane is easier to see.** Before, the focused pane had a thick box line, which in many fonts was only a little heavier than the thin line of the other panes. Now the focused pane has a band of the same thickness on all four sides, with Unicode 16 octant characters at the corners. ([#661](https://github.com/PeteRichardson/recon/pull/661))
+
+### Fixes
+
+- **When you stop a `:w` write with Esc, no file is written.** Before, if you pressed Esc just as the read finished, recon could still write the file but showed "w: stopped; nothing written". Now a stopped write leaves nothing on disk. Also, a plain `w` now refuses a target file that appeared while the read ran. ([#648](https://github.com/PeteRichardson/recon/issues/648))
+- **The keymap check warns when a binding stops you from typing a character.** Before, if you bound a plain character in the `prompt` or `filtereditor` scope, you could not type that character in any prompt or pattern, and the check gave no warning. Now the check shows a warning for each such binding. The binding still works. ([#363](https://github.com/PeteRichardson/recon/issues/363))
+- **The explorer matches a command-view file on the lines that its view shows.** Before, the explorer read the raw bytes of a file that opens in a command view, such as a `.ips` crash report in a `diagdump` view. The marks and hide mode did not agree with the view, and hide mode could remove the file that you looked at and leave the view empty. Now the explorer runs the view command and matches its lines, and the view uses that output again when you open the file. Files whose command has `prefetch = false`, `spool = true` or picture output get no mark until you open them. If the command fails, the explorer matches the raw text, as the view does. `--batch --emit files` now matches the same lines as `--emit lines`. ([#659](https://github.com/PeteRichardson/recon/issues/659))
+- **The file list columns stay aligned for sizes just below 1 MiB.** Before, a size such as 1,048,575 bytes showed as `1023.9K`, which is 7 characters in a 6-column field, so the time on that row moved one column to the right. Now the size column is 7 columns wide. Sizes of 1 TiB and more use a `T` unit, so 10 TiB shows as `10.0T`, not `10240.0G`. ([#402](https://github.com/PeteRichardson/recon/issues/402))
+
 ## v0.13.0 — 2026-11-29
 
 recon now shows its status in the Rex and iTerm2 tabs, and batch mode filters the same view that the TUI shows.
