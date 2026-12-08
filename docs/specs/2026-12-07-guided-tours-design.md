@@ -119,6 +119,50 @@ The keys join the keymap table as `global.demo.next`, `global.demo.prev`,
 cover them like every other binding. They exist only while demo mode runs;
 outside it the same keys keep their normal meanings.
 
+### Interactive acts: the reader types (#685)
+
+The rule above — demo-mode input is the tour controls plus the skip key —
+held until a feature outgrew it. An act can **ask** instead of run: two new
+optional fields on `[[demo.acts]]`,
+
+```toml
+[[demo.acts]]
+caption = "Your turn: hide the health checks."
+ask = "Type f x, then /healthz, then Enter."
+expect = ["filters.exclude /healthz"]
+```
+
+The player freezes at the act and waits. The reader's keys go to the normal
+dispatch — keys mean what they mean, in that reader's keymap — while the
+player watches. The act completes when every `expect` entry's effect holds;
+the skip key — the next control — runs the act's own steps for the reader, so
+an interactive act carries steps to fall back to. `ask` replaces the frozen
+caption on the status line, together with the expects that do not hold yet:
+the row says what the act is still waiting for.
+
+**Verify state, not keystrokes.** `expect` names the commands whose effect
+must hold — "is there an enabled exclude filter `/healthz` now?" — not the
+keys that were pressed. State verification survives keymap remaps and
+accepts any route to the same result: `f x /healthz` and the palette's
+`exclude /healthz` both complete the act. Keystroke matching would be
+brittle and would punish the reader for a better route.
+
+**No dead ends.** A wrong guess simply does not satisfy `expect`; nothing
+breaks, because the reader is driving the real app, exactly as outside a
+tour. One key runs the act for the reader.
+
+The loader validates `ask` and `expect` at load, in the error shape every
+tour fault uses: an `expect` that is not a command, an `expect` naming a
+command whose state no check names, an act with `expect` but no `ask`, an
+`ask` with no `expect`, and an `ask` with no steps are all refused before the
+first act, naming the tour, the act and the field.
+
+At v1 `expect` may name only the three add-a-filter actions
+(`filters.include`, `filters.exclude`, `filters.context`): their effect — an
+enabled scratch filter of the sense with the pattern — is the one state a
+check after any key can name honestly. Widening it means adding the check in
+the player's `expect_holds`, never loosening the loader.
+
 ### Going back is a replay, not a snapshot
 
 There are no state snapshots. `←` resets demo state — clears the scratch
@@ -143,7 +187,10 @@ than silently ignored.
 Demo mode reuses the whole render path: the panes, the filter pane, the
 status row, the syntax colouring. What changes is input: `dispatch_event`
 consults the demo first, and in demo mode the keys are the tour controls plus
-the skip key, until the feature outgrows that rule. Emit, follow and the
+the skip key. The one exception the feature grew (#685, "Interactive acts: the
+reader types"): during an act the reader types, the controls keep their keys
+only while nothing else owns the screen, and every other key falls through to
+the normal dispatch — the reader drives. Emit, follow and the
 editor hand-offs are disabled in demo mode: a tour must not open an editor on
 a reader's machine.
 
