@@ -12,6 +12,7 @@ except the README's demo, which goes to `docs/images/demo.gif`.
 | `command-view.tape` | a JSON file through `jq`, and a filter on the jq lines |
 | `batch.tape` | batch mode in the shell |
 | `readme-demo.tape` | the README's demo: browse, open a log, build a filter stack, and move through the matches and the files |
+| `sample-01-filter-stack.tape`, `sample-02-hide-mode.tape`, `sample-03-search-promote.tape` | the series demos: the filter stack, hide mode with honest line numbers, and search-and-promote; they write to `/tmp/recon-samples/` |
 
 ## Make the GIFs again
 
