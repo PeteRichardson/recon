@@ -78,6 +78,9 @@ impl App<'_> {
         let typing = self.prompt.is_some() || self.filter_editor.is_some();
         self.dispatched = None;
         self.dispatch_event(event);
+        // An act the reader types completes when its expect holds (#685):
+        // the key just dispatched is what may have made it hold.
+        self.demo_check_completion();
         if let Some(pressed) = pressed {
             crate::logging::key(pressed, self.dispatched, typing);
             // The user is at the tab, so the `done` marker has done its job.
@@ -180,7 +183,33 @@ impl App<'_> {
         // so a control key takes a stale report — a step's refusal, say —
         // off the row the way every other keypress does.
         if self.demo.is_some() && matches!(event, event::Event::Key(_) | event::Event::Mouse(_)) {
-            if let event::Event::Key(key) = event {
+            if self.demo_awaiting_reader() {
+                // An act the reader types (#685): the reader drives. While
+                // a prompt or the filter editor owns the screen, the keys
+                // and clicks go to it untouched, the way the tour's clock
+                // stops behind them. With nothing open, the controls still
+                // take their keys — next skips the act and runs its steps
+                // for the reader, back replays, quit quits — and every
+                // other key falls through to the normal dispatch below, so
+                // the reader's keys mean what they mean in that reader's
+                // keymap. `handle_event` checks the act's expect after the
+                // dispatch has run.
+                if self.prompt.is_some() || self.filter_editor.is_some() {
+                    if matches!(event, event::Event::Mouse(_)) {
+                        return;
+                    }
+                    // A key falls through to the prompt or the editor.
+                } else if let event::Event::Key(key) = event {
+                    let pressed = crate::keymap::normalise(key);
+                    if let Some(action) = self.keymap.demo_control(pressed) {
+                        self.run_demo_control(action);
+                        return;
+                    }
+                    // Any other key falls through to the dispatch below.
+                } else {
+                    return;
+                }
+            } else if let event::Event::Key(key) = event {
                 let pressed = crate::keymap::normalise(key);
                 if self
                     .demo
@@ -189,21 +218,12 @@ impl App<'_> {
                 {
                     self.demo_skip_to_end_of_act();
                 } else if let Some(action) = self.keymap.demo_control(pressed) {
-                    self.dispatched = Some(action);
-                    match action {
-                        crate::keymap::ActionId::DemoNext => self.demo_next(),
-                        crate::keymap::ActionId::DemoPrev => self.demo_prev(),
-                        // Leave the session the way `Q` does: a quit that
-                        // emits nothing, whatever `--emit` asked for
-                        // (#673).
-                        crate::keymap::ActionId::DemoQuit => {
-                            self.state = super::AppState::Quit { emit: false };
-                        }
-                        _ => {}
-                    }
+                    self.run_demo_control(action);
                 }
+                return;
+            } else {
+                return;
             }
-            return;
         }
         // A click is input too: it ends a pending digit (#340), and the
         // `filter 4_` that shows it, so no later digit pairs with one that

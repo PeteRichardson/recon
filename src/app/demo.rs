@@ -19,9 +19,16 @@
 //! reader's editor, another app, the clipboard, a tail on a file that
 //! grows — is refused at load (#674).
 //!
+//! An act can ask instead of run (#685): the player freezes at it and
+//! waits while the reader's keys go to the normal dispatch, and the act is
+//! done when every `expect` entry's effect holds — state, not keystrokes.
+//! The next control is the act's skip, running its own steps for the
+//! reader.
+//!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md` — "Acts freeze;
-//! the reader drives", "Going back is a replay, not a snapshot", "A
-//! step is a command, not a key" and "A tour is self-contained".
+//! the reader drives", "Interactive acts: the reader types", "Going back is
+//! a replay, not a snapshot", "A step is a command, not a key" and "A tour
+//! is self-contained".
 
 use super::App;
 use super::AppState;
@@ -140,6 +147,35 @@ impl Player {
         self.tour.acts.get(self.act).map(|act| act.caption.as_str())
     }
 
+    /// Whether the act the tour stands in is one the reader types (#685):
+    /// it carries an `ask`, the player never runs its steps for the act to
+    /// happen — the reader's keys are the act — and the steps are only the
+    /// skip key's fallback.
+    pub(super) fn is_interactive(&self) -> bool {
+        self.tour
+            .acts
+            .get(self.act)
+            .is_some_and(|act| act.ask.is_some())
+    }
+
+    /// The act's ask text: what the reader is told to type, in place of
+    /// the frozen caption while the act waits (#685).
+    pub(super) fn ask(&self) -> Option<&str> {
+        self.tour
+            .acts
+            .get(self.act)
+            .and_then(|act| act.ask.as_deref())
+    }
+
+    /// The act's expect entries: the commands whose effect must hold
+    /// before the act is done (#685).
+    pub(super) fn expect_entries(&self) -> &[String] {
+        self.tour
+            .acts
+            .get(self.act)
+            .map_or(&[], |act| act.expect.as_slice())
+    }
+
     /// The next act's words for the frozen row's preview (#683): its keys
     /// when it carries them, its caption when it does not, and `None` at
     /// the last act, where there is no next.
@@ -234,14 +270,94 @@ impl App<'_> {
     /// has not run its current act yet begins it; one frozen at a
     /// boundary steps to the next act and begins that. The last act's
     /// boundary keeps the tour where it stands.
+    ///
+    /// At an act the reader types that has not finished, the same key is
+    /// the act's skip (#685): the act's own steps run for the reader, at
+    /// once, and the tour freezes at the boundary.
     pub(super) fn demo_next(&mut self) {
+        if self.demo_awaiting_reader() {
+            self.demo_skip_to_end_of_act();
+            return;
+        }
         let Some(player) = self.demo.as_mut() else {
             return;
         };
         if player.act_done() && !player.next_act() {
             return;
         }
+        if player.is_interactive() {
+            // The next act is one the reader types: arriving stands at it
+            // asking, and the reader's keys are the act — there is no run
+            // to begin (#685).
+            return;
+        }
         player.begin();
+    }
+
+    /// Run one demo control the keymap resolved (#673): next, back, or
+    /// quit. At an act the reader types, next is the act's skip —
+    /// `demo_next` decides which it is (#685).
+    pub(super) fn run_demo_control(&mut self, action: crate::keymap::ActionId) {
+        self.dispatched = Some(action);
+        match action {
+            crate::keymap::ActionId::DemoNext => self.demo_next(),
+            crate::keymap::ActionId::DemoPrev => self.demo_prev(),
+            // Leave the session the way `Q` does: a quit that emits
+            // nothing, whatever `--emit` asked for (#673).
+            crate::keymap::ActionId::DemoQuit => {
+                self.state = super::AppState::Quit { emit: false };
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the tour stands at an act the reader types and has not
+    /// finished yet (#685): the act asks, and its expect does not hold.
+    pub(super) fn demo_awaiting_reader(&self) -> bool {
+        self.demo
+            .as_ref()
+            .is_some_and(|player| player.is_interactive() && !player.act_done())
+    }
+
+    /// Whether one `expect` entry holds (#685): an enabled scratch filter
+    /// of the command's sense carrying the command's pattern. State, not
+    /// keystrokes — the design's "Verify state, not keystrokes": the act
+    /// accepts any route to the same result, so a rebind or the palette's
+    /// own `exclude` completes it like the tour's `f x` does.
+    pub(super) fn expect_holds(&self, expect: &str) -> bool {
+        let (name, argument) = expect
+            .split_once(char::is_whitespace)
+            .map_or((expect, ""), |(name, rest)| (name, rest.trim()));
+        let Some(command) = crate::commands::find(crate::commands::catalog(), name) else {
+            return false;
+        };
+        let Some(sense) = crate::tours::filter_sense(command.action()) else {
+            return false;
+        };
+        self.filters.filters_in(0).any(|(_, filter)| {
+            filter.enabled && filter.sense == sense && filter.predicate.display() == argument
+        })
+    }
+
+    /// After the reader's key (#685): the act the tour stands in is done
+    /// when every `expect` entry's effect holds. The act freezes at its
+    /// boundary, and the status row falls back to the caption — the act's
+    /// words in the result tense, the signal that the reader made it
+    /// happen.
+    pub(super) fn demo_check_completion(&mut self) {
+        if !self.demo_awaiting_reader() {
+            return;
+        }
+        let all_hold = {
+            let player = self.demo.as_ref().expect("a demo");
+            player
+                .expect_entries()
+                .iter()
+                .all(|entry| self.expect_holds(entry))
+        };
+        if all_hold && let Some(player) = self.demo.as_mut() {
+            player.halt();
+        }
     }
 
     /// `global.demo.prev` (#673): one key back rebuilds the state before

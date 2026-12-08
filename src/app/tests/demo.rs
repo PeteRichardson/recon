@@ -266,8 +266,15 @@ fn the_filter_stack_tour_reaches_the_state_each_act_shows() {
     assert_eq!(run.app.focus, Focus::View);
     run.next_act();
 
-    // Act 3: the health checks leave the view.
-    run.run_act();
+    // Act 3: the act the reader types (#685) — the health checks leave
+    // the view when the exclude it expects holds, through the reader's
+    // own keys: `f` takes the pane's focus, `x` opens the exclude prompt,
+    // and Enter commits the pattern.
+    key(&mut run.app, KeyCode::Char('f'));
+    key(&mut run.app, KeyCode::Char('x'));
+    typed(&mut run.app, "/healthz");
+    key(&mut run.app, KeyCode::Enter);
+    assert!(run.demo().act_done(), "the act completes when expect holds");
     assert_eq!(filters_on(&run.app), 1);
     run.next_act();
 
@@ -706,6 +713,114 @@ fn steps_run_one_at_a_time_as_their_pause_elapses() {
     }
     assert_eq!(filters_on(&run.app), 1, "the first step ran");
     assert!(!run.demo().act_done(), "the act is still mid-run");
+}
+
+// ---- acts the reader types (#685) ----------------------------------------
+
+/// A tour whose only act the reader types: the player stands at it and
+/// waits, and the act is done when the exclude filter holds.
+fn interactive_tour() -> &'static str {
+    r#"
+[demo]
+name    = "interactive"
+title   = "An act the reader types"
+summary = "One act that asks instead of running."
+
+[demo.file]
+path = "api.log"
+text = """
+09:00:14 INFO  http GET /healthz 200 1ms
+09:01:05 ERROR cache get order:7968 timed out after 500ms
+"""
+
+[[demo.acts]]
+caption = "The health checks are gone."
+ask = "Your turn: type f x, then /healthz, then Enter."
+expect = ["filters.exclude /healthz"]
+steps = ["filters.exclude /healthz"]
+"#
+}
+
+/// The acceptance (#685): the reader's keys go to the normal dispatch —
+/// keys mean what they mean in that reader's keymap — and the act is done
+/// when the effect it expects holds, asserted through `key(...)` alone.
+#[test]
+fn an_interactive_act_completes_when_the_typed_filter_holds() {
+    let mut run = TourRun::start("demo_interactive_complete", interactive_tour());
+    assert!(!run.demo().act_done(), "the act waits for the reader");
+    assert_eq!(filters_on(&run.app), 0);
+
+    // `f` takes the filter pane's focus, `x` opens the exclude prompt,
+    // and Enter commits the pattern.
+    key(&mut run.app, KeyCode::Char('f'));
+    key(&mut run.app, KeyCode::Char('x'));
+    assert!(run.app.prompt.is_some(), "x opened the exclude prompt");
+    typed(&mut run.app, "/healthz");
+    key(&mut run.app, KeyCode::Enter);
+
+    assert!(run.app.prompt.is_none(), "the prompt did not commit");
+    assert_eq!(filters_on(&run.app), 1, "the filter did not land");
+    assert!(run.demo().act_done(), "the act completes when expect holds");
+}
+
+/// A wrong guess does not break the tour (#685): the act waits, and the
+/// right keys still finish it afterwards.
+#[test]
+fn a_wrong_guess_leaves_the_act_waiting() {
+    let mut run = TourRun::start("demo_interactive_wrong", interactive_tour());
+
+    // An include of ERROR does not satisfy the exclude the act expects.
+    key(&mut run.app, KeyCode::Char('f'));
+    key(&mut run.app, KeyCode::Char('i'));
+    typed(&mut run.app, "ERROR");
+    key(&mut run.app, KeyCode::Enter);
+    assert_eq!(filters_on(&run.app), 1, "the wrong filter did land");
+    assert!(!run.demo().act_done(), "the act completed on a wrong guess");
+
+    // The reader is still driving: the right route finishes the act. The
+    // commit put the focus back where the prompt found it, so the pane's
+    // key comes first, as a reader's would.
+    key(&mut run.app, KeyCode::Char('f'));
+    key(&mut run.app, KeyCode::Char('x'));
+    typed(&mut run.app, "/healthz");
+    key(&mut run.app, KeyCode::Enter);
+    assert!(run.demo().act_done(), "the act waits no longer");
+}
+
+/// One key skips the act and runs it for the reader (#685): the next
+/// control runs the act's own steps at once, and the tour freezes at the
+/// boundary.
+#[test]
+fn the_next_key_skips_an_act_the_reader_types() {
+    let mut run = TourRun::start("demo_interactive_skip", interactive_tour());
+    key(&mut run.app, KeyCode::Enter);
+    assert_eq!(filters_on(&run.app), 1, "the skip ran the act's steps");
+    assert!(run.demo().act_done(), "the tour freezes at the boundary");
+}
+
+/// While the act waits, the status row says what to type and what is
+/// still missing (#685): the ask stands in for the frozen caption, and
+/// the row names the expect that does not hold yet.
+#[test]
+fn the_status_row_shows_the_ask_and_what_is_missing() {
+    let mut run = TourRun::start("demo_interactive_status", interactive_tour());
+    let lines = status_lines(&mut run.app);
+    assert_eq!(lines.len(), 2, "a tour takes two status rows: {lines:?}");
+    assert!(
+        lines[0].contains("Your turn: type f x"),
+        "the ask stands in for the caption: {:?}",
+        lines[0]
+    );
+    assert!(
+        lines[0].contains("filters.exclude /healthz"),
+        "the row says what is missing: {:?}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("skip"),
+        "the next control says what it does while the act waits: {:?}",
+        lines[1]
+    );
 }
 
 // ---- the `--demo` start (#674) ------------------------------------------

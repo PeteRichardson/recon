@@ -278,7 +278,9 @@ impl App<'_> {
     /// demo mode. A tour takes two rows, so the reader always sees what
     /// happened and what the next key does on the same screen.
     ///
-    /// The first row is the act's caption — its words, frozen or running.
+    /// The first row is the act's caption — its words, frozen or running —
+    /// or, while an act the reader types waits (#685), the ask with the
+    /// expects that do not hold yet.
     ///
     /// The second row answers "how do I get on?". Mid-run it is the tour's
     /// own — `DEMO <name> · act 3/6 · <key> next · <key> back · <key> quit`
@@ -291,10 +293,29 @@ impl App<'_> {
     pub(in crate::app) fn demo_status_lines(&self, room: usize) -> Option<(String, String)> {
         use crate::keymap::ActionId;
         let player = self.demo.as_ref()?;
-        let caption = player
-            .caption()
-            .map(|caption| elide_right(caption, room))
-            .unwrap_or_default();
+        // An act the reader types that has not finished (#685): the ask
+        // stands in for the frozen caption, and the row says which expects
+        // do not hold yet — the act waits, and the row tells the reader
+        // what it is still waiting for.
+        let awaiting = player.is_interactive() && !player.act_done();
+        let caption = if awaiting {
+            let mut text = player.ask().unwrap_or_default().to_string();
+            let missing: Vec<&str> = player
+                .expect_entries()
+                .iter()
+                .map(String::as_str)
+                .filter(|entry| !self.expect_holds(entry))
+                .collect();
+            if !missing.is_empty() {
+                let _ = write!(text, " · still missing: {}", missing.join(", "));
+            }
+            elide_right(&text, room)
+        } else {
+            player
+                .caption()
+                .map(|caption| elide_right(caption, room))
+                .unwrap_or_default()
+        };
 
         // The controls, each keyed from the keymap in force. An unbound
         // control drops off the row rather than naming a key that does
@@ -317,6 +338,17 @@ impl App<'_> {
             );
             if let Some(key) = self.keymap.label_for(ActionId::DemoNext) {
                 let _ = write!(text, " · {key} next");
+            }
+            text.push_str(&back);
+            text.push_str(&quit);
+            elide_right(&text, room)
+        } else if awaiting {
+            // While the act waits, the next key is its skip: it runs the
+            // act's steps for the reader, so the row says what that key
+            // does now (#685).
+            let mut text = format!("act {}/{}", player.act_number(), player.act_count());
+            if let Some(key) = self.keymap.label_for(ActionId::DemoNext) {
+                let _ = write!(text, " · {key} skip");
             }
             text.push_str(&back);
             text.push_str(&quit);

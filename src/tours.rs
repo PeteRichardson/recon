@@ -14,7 +14,8 @@
 //! this build ships live in `tours/` (#675).
 //!
 //! Design: `docs/specs/2026-12-07-guided-tours-design.md`, "A step is a
-//! command, not a key" and "A tour is self-contained".
+//! command, not a key", "Interactive acts: the reader types" and "A tour is
+//! self-contained".
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -45,10 +46,23 @@ pub struct TourFile {
 }
 
 /// One act: a caption, and the steps the player runs before it freezes.
+///
+/// An act with an `ask` is one the reader types (#685): the player stands
+/// at the act and waits, the reader's keys go to the normal dispatch, and
+/// the act is done when every `expect` entry's effect holds. The steps
+/// are the skip key's fallback — one key runs them for the reader — so an
+/// asking act carries them too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Act {
     pub(crate) caption: String,
     pub(crate) steps: Vec<String>,
+    /// What the reader is told to type, in place of the frozen caption
+    /// while the act waits (#685).
+    pub(crate) ask: Option<String>,
+    /// The commands whose effect must hold before the act is done (#685):
+    /// state, not keystrokes. At v1 only a filter command's effect is
+    /// verifiable, and the loader refuses an `expect` naming anything else.
+    pub(crate) expect: Vec<String>,
     /// The act's key sequence as display text (#683): what the reader
     /// would type to do the act themselves, keys and typed text side by
     /// side — `f x /healthz <Enter>`. The frozen status line previews the
@@ -110,6 +124,34 @@ pub fn parse(text: &str) -> Result<Tour, TourError> {
                 problems.push(problem);
             }
         }
+        for expect in &act.expect {
+            if let Some(problem) = expect_problem(index + 1, expect) {
+                problems.push(problem);
+            }
+        }
+        // The asking act needs both halves (#685): `expect` without `ask`
+        // would wait with nothing telling the reader what to type, and
+        // `ask` without `expect` would wait for nothing.
+        if act.expect.is_empty() && act.ask.is_some() {
+            problems.push(format!(
+                "act {}, ask needs an expect: an act the reader types must name what completes it",
+                index + 1
+            ));
+        }
+        if act.ask.is_none() && !act.expect.is_empty() {
+            problems.push(format!(
+                "act {}, expect needs an ask: an act that waits for the reader must have words to show them",
+                index + 1
+            ));
+        }
+        // And the skip key runs the act's own steps for the reader, so an
+        // asking act needs steps to fall back to (#685).
+        if act.ask.is_some() && act.steps.is_empty() {
+            problems.push(format!(
+                "act {}, ask needs steps: the skip key runs the act's own steps for the reader",
+                index + 1
+            ));
+        }
         if let Some(problem) = act
             .keys
             .as_deref()
@@ -150,6 +192,8 @@ pub fn parse(text: &str) -> Result<Tour, TourError> {
                 caption: act.caption,
                 steps: act.steps,
                 keys: act.keys,
+                ask: act.ask,
+                expect: act.expect,
             })
             .collect(),
     })
@@ -222,6 +266,44 @@ fn step_problem(act: usize, step: &str) -> Option<String> {
     if command.argument == Argument::Number && argument.parse::<usize>().is_err() {
         return Some(format!(
             "act {act}, step {step:?}: {name} needs a line number, not {argument:?}"
+        ));
+    }
+    None
+}
+
+/// Why `expect`, in act `act` (1-based), is refused, and `None` when the
+/// player can verify the effect it names (#685). Every fault names the act
+/// and the entry, in the loader's error shape.
+///
+/// At v1 an `expect` may name only one of the three add-a-filter actions:
+/// its effect — an enabled scratch filter of the sense with the pattern —
+/// is state the player can check after any of the reader's keys. A command
+/// whose effect no check names would leave the act waiting forever, so it
+/// is refused here, before the first act, rather than discovered at the
+/// act.
+fn expect_problem(act: usize, expect: &str) -> Option<String> {
+    let (name, argument) = expect
+        .split_once(char::is_whitespace)
+        .map_or((expect, ""), |(name, rest)| (name, rest.trim()));
+    let Some(command) = crate::commands::find(crate::commands::catalog(), name) else {
+        let mut problem = format!("act {act}, expect {expect:?} is not a command");
+        let known = known_step_names();
+        let near = crate::config::nearest(name, &known);
+        if !near.is_empty() {
+            problem.push_str("; did you mean ");
+            let quoted: Vec<String> = near.iter().map(|name| format!("{name:?}")).collect();
+            let _ = write!(problem, "{}?", quoted.join(" or "));
+        }
+        return Some(problem);
+    };
+    if filter_sense(command.action()).is_none() {
+        return Some(format!(
+            "act {act}, expect {expect:?}: only a filter command can be expected — filters.include, filters.exclude or filters.context"
+        ));
+    }
+    if argument.is_empty() {
+        return Some(format!(
+            "act {act}, expect {expect:?}: {name} takes a filter pattern"
         ));
     }
     None
@@ -473,6 +555,12 @@ struct RawAct {
     steps: Vec<String>,
     #[serde(default)]
     keys: Option<String>,
+    /// What the reader is told to type, while the act waits (#685).
+    #[serde(default)]
+    ask: Option<String>,
+    /// The commands whose effect must hold before the act is done (#685).
+    #[serde(default)]
+    expect: Vec<String>,
 }
 
 /// Why the act's `keys` is refused, and `None` when it reads (#683).
@@ -661,6 +749,129 @@ steps = ["{step}"]
         assert!(
             message.contains("<NoSuchKey>"),
             "names the token: {message}"
+        );
+    }
+
+    // ---- acts the reader types (#685) ---------------------------------------
+
+    /// An act the reader types: `ask` gives the words, `expect` the state
+    /// that completes it, and `steps` the fallback the skip key runs.
+    #[test]
+    fn demo_an_interactive_act_loads() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nask = \"Type f x, then /healthz, then Enter.\"\nexpect = [\"filters.exclude /healthz\"]",
+        );
+        let tour = parse(&text).expect("the interactive act must load");
+        assert_eq!(
+            tour.acts[0].ask.as_deref(),
+            Some("Type f x, then /healthz, then Enter.")
+        );
+        assert_eq!(tour.acts[0].expect, ["filters.exclude /healthz"]);
+    }
+
+    /// `expect` without `ask`: the act would wait with nothing on the
+    /// screen telling the reader what to type.
+    #[test]
+    fn demo_an_expect_without_an_ask_fails() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nexpect = [\"filters.exclude /healthz\"]",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(message.contains("act 1"), "names the act: {message}");
+        assert!(message.contains("ask"), "names the field: {message}");
+    }
+
+    /// `ask` without `expect`: an act that asks must say what completes it,
+    /// or the reader has no way to finish it but the skip key.
+    #[test]
+    fn demo_an_ask_without_an_expect_fails() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nask = \"Type f x, then /healthz, then Enter.\"",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(message.contains("act 1"), "names the act: {message}");
+        assert!(message.contains("expect"), "names the field: {message}");
+    }
+
+    /// An interactive act needs steps: the skip key runs the act's own
+    /// steps for the reader, and there would be nothing to run.
+    #[test]
+    fn demo_an_ask_with_no_steps_fails() {
+        let toml_text = r#"
+[demo]
+name = "no-steps"
+title = "No steps"
+summary = "An asking act with nothing to fall back to."
+
+[demo.file]
+path = "api.log"
+text = "09:00:14 INFO  http GET /healthz 200 1ms"
+
+[[demo.acts]]
+caption = "Ask with nothing behind it."
+ask = "Type f x, then /healthz, then Enter."
+expect = ["filters.exclude /healthz"]
+steps = []
+"#;
+        let err = parse(toml_text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(message.contains("act 1"), "names the act: {message}");
+        assert!(message.contains("steps"), "names the field: {message}");
+    }
+
+    #[test]
+    fn demo_an_expect_that_is_not_a_command_fails() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nask = \"Type f x, then /healthz, then Enter.\"\nexpect = [\"filters.excludee /healthz\"]",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("filters.excludee /healthz"),
+            "names the entry: {message}"
+        );
+    }
+
+    /// `expect` verifies state, and only a filter command's state is
+    /// verifiable at v1: an `expect` naming anything else is refused
+    /// before the first act rather than waiting to be found unholdable.
+    #[test]
+    fn demo_an_expect_that_cannot_be_verified_fails() {
+        let mut text = demo_tour("global.toggle.hide");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nask = \"Press u.\"\nexpect = [\"global.toggle.hide\"]",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("filter command"),
+            "says what may be expected: {message}"
+        );
+    }
+
+    #[test]
+    fn demo_an_expect_without_a_pattern_fails() {
+        let mut text = demo_tour("filters.exclude /healthz");
+        text = text.replace(
+            "caption = \"Run the step.\"",
+            "caption = \"Run the step.\"\nask = \"Type f x, then /healthz, then Enter.\"\nexpect = [\"filters.exclude\"]",
+        );
+        let err = parse(&text).expect_err("must refuse");
+        let message = err.to_string();
+        assert!(
+            message.contains("filter pattern"),
+            "names what is missing: {message}"
         );
     }
 

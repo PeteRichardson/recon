@@ -10,6 +10,11 @@
 # act's `keys` field carries the keystrokes the act would take, so the
 # frozen row can preview the next act in the reader's own vocabulary, even
 # though the tour itself runs commands, not keys.
+#
+# Act 3 is the tour's first act the reader types (#685): the player stands
+# at it and waits, the reader's keys drive the real app, and the act is
+# done when the exclude filter it expects holds. The skip key — the next
+# control — runs the act's steps for a reader who would rather watch.
 
 [demo]
 name    = "filter-stack"
@@ -41,6 +46,8 @@ steps = ["global.focus.view"]
 [[demo.acts]]
 keys = "f x /healthz <Enter>"
 caption = "The health checks are gone."
+ask = "Your turn: type f x, then /healthz, then Enter."
+expect = ["filters.exclude /healthz"]
 steps = ["filters.exclude /healthz"]
 
 [[demo.acts]]
