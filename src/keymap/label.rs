@@ -209,6 +209,19 @@ impl Chord {
         }
     }
 
+    /// The character of a plain printable character key: no modifier held,
+    /// and not the space bar (whose spelling `space` does not read back as a
+    /// range end). `None` for every other key — named keys, function keys,
+    /// modified combinations. The help overlay's run-rejoining (#255) asks
+    /// it per label, so a run only spans keys the range grammar itself can
+    /// spell back.
+    pub(crate) fn plain_char(self) -> Option<char> {
+        match self.code {
+            Code::Char(c) if !c.is_control() && c != ' ' && !self.ctrl && !self.alt => Some(c),
+            _ => None,
+        }
+    }
+
     /// Whether a keypress is this key.
     pub(crate) fn matches(self, key: super::Key) -> bool {
         self.ctrl == key.ctrl && self.alt == key.alt && code_of(key.code) == Some(self.code)
