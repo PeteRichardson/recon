@@ -917,7 +917,68 @@ fn keys_for(
     if shown.is_empty() {
         return UNBOUND.to_string();
     }
+
+    // A row that carried a range literal whose keys a theft split into one
+    // label each would otherwise join out to nine single digits and read ten
+    // times wider than the range it came from (#255). Runs of three or more
+    // consecutive plain characters rejoin into the range spelling; the join
+    // is keyed on the row's own literal, so a curated list of neighbouring
+    // keys — `j / k` in Shared motions — keeps its pinned rendering.
+    let shown = if binding
+        .keys
+        .iter()
+        .any(|key| crate::keymap::label::chords(key).len() > 1)
+    {
+        collapse_runs(&shown)
+    } else {
+        shown
+    };
     shown.join(" / ")
+}
+
+/// Rejoin runs of three or more consecutive single-character labels into one
+/// range label: `0`, `1`, … `4` becomes `0-4`.
+///
+/// Only the run's own characters can join: a label the grammar reads as
+/// anything else — `Ctrl-e`, `F5`, `PageDown`, `space`, a chain — is a wall,
+/// because a range is spelled between two of its plain characters alone. A
+/// run of one or two keys stays as it was: `1-2` would teach a notation the
+/// rest of the table never uses, to save two characters.
+fn collapse_runs(shown: &[String]) -> Vec<String> {
+    let plain = |label: &str| {
+        crate::keymap::label::chords(label)
+            .first()
+            .copied()
+            .and_then(crate::keymap::label::Chord::plain_char)
+    };
+    let chars: Vec<Option<char>> = shown.iter().map(|label| plain(label)).collect();
+
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        // The run starting at `i`, as far as adjacency reaches. `chars[i]`
+        // is `Some` to start one, and every step in extends it, so `chars[j]`
+        // is `Some` for the whole walk.
+        let mut j = i;
+        if chars[i].is_some() {
+            while chars.get(j + 1).copied().flatten().is_some_and(|next| {
+                chars[j].is_some_and(|prev| u32::from(prev) + 1 == u32::from(next))
+            }) {
+                j += 1;
+            }
+        }
+        if j - i + 1 >= 3 {
+            // `i` and `j` opened and closed a run of plain characters, so
+            // both ends are `Some`.
+            if let (Some(first), Some(last)) = (chars[i], chars[j]) {
+                out.push(format!("{first}-{last}"));
+            }
+        } else {
+            out.extend(shown[i..=j].iter().cloned());
+        }
+        i = j + 1;
+    }
+    out
 }
 
 /// What now reaches the actions `key` reached by default on this row.
@@ -1574,6 +1635,30 @@ mod tests {
         // Three default keys replaced by one: the two the config dropped are
         // gone rather than left on the row reaching nothing.
         assert_eq!(keys_of(&rows, HIDE), "U");
+    }
+
+    /// A stolen key from a range row splits it into one label per key it
+    /// keeps, and joining those spelled the row out ten times wider than the
+    /// range it came from, moving every column with it (#255). The row must
+    /// rejoin the digits a theft leaves in a run: `0-9` minus `5` reads
+    /// `0-4 / 6-9`, not nine single digits.
+    #[test]
+    fn a_split_range_row_rejoins_the_runs_it_leaves() {
+        let mut bindings = std::collections::BTreeMap::new();
+        bindings.insert("global.editor.project".to_string(), vec!["5".to_string()]);
+        let (keymap, _) = crate::keymap::config::build(
+            &crate::keymap::config::KeymapConfig { bindings },
+            &std::collections::BTreeMap::new(),
+            None,
+            false,
+        )
+        .expect("a line taking one digit from the range is valid");
+
+        assert_eq!(
+            keys_of(&rows(&keymap), "Toggle filter 01-99 by its number"),
+            "0-4 / 6-9",
+            "the split range must read as the runs it leaves, not as nine keys"
+        );
     }
 
     /// A rebind may bind more keys than the row has labels to hold.
