@@ -1442,7 +1442,7 @@ fn first_scope_of(defaults: &Keymap, action: ActionId) -> Scope {
 /// nobody else holds it, so there is no thief to name, and `annotation` says
 /// "yours" instead.
 fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
-    let mut taken: Vec<String> = Vec::new();
+    let mut lost: Vec<(label::Chord, String)> = Vec::new();
     for (scope, label, entry_action) in &defaults.entries {
         if *entry_action != action {
             continue;
@@ -1486,10 +1486,32 @@ fn losses(keymap: &Keymap, defaults: &Keymap, action: ActionId) -> Vec<String> {
             };
             // Deduplicated: an action that lost one key in both of its scopes
             // to the same thief lost it once as far as a reader is concerned.
-            let said = format!("'{}' taken by {thief}", key.label());
-            if !taken.contains(&said) {
-                taken.push(said);
+            let entry = (key, thief.to_string());
+            if !lost.contains(&entry) {
+                lost.push(entry);
             }
+        }
+    }
+
+    // One statement per thief and per run of consecutive keys (#256): nine
+    // keys one line took is one fact, not nine repeats of one. The thief
+    // order is first-taken, the key order within it the chord order, so the
+    // annotation never depends on the order the table rows went in.
+    let mut taken: Vec<String> = Vec::new();
+    let mut thieves: Vec<String> = Vec::new();
+    for (_, thief) in &lost {
+        if !thieves.contains(thief) {
+            thieves.push(thief.clone());
+        }
+    }
+    for thief in &thieves {
+        let keys: Vec<label::Chord> = lost
+            .iter()
+            .filter(|(_, taken_by)| taken_by == thief)
+            .map(|(key, _)| *key)
+            .collect();
+        for item in label::key_runs(&keys) {
+            taken.push(format!("{item} taken by {thief}"));
         }
     }
     taken
@@ -1999,6 +2021,34 @@ mod tests {
         assert!(
             !value.contains("'5'"),
             "the key it lost must be gone from the value list: {line}"
+        );
+    }
+
+    /// A whole range taken by one thief is said once as a range (#256), not
+    /// once per key: nine keys, one scope, one thief was nine repeats of one
+    /// fact, and an annotation of about 280 characters that pushed the
+    /// warnings about other lines out of a truncating panel.
+    #[test]
+    fn a_range_of_lost_keys_is_said_once_as_a_range() {
+        let defaults = Keymap::default();
+        let (mut keymap, _) =
+            Keymap::new(&overlay("global.editor.project", &["1-9"])).expect("valid");
+        let report = check::check(&keymap, &[ActionId::GlobalEditorProject]);
+        keymap.evict(report.evict());
+
+        let printed = print_keymap(&keymap, &defaults);
+        let line = printed
+            .lines()
+            .find(|line| line.starts_with("'global.filters.toggle'"))
+            .expect("global.filters.toggle must be printed");
+
+        assert!(
+            line.contains("'1' to '9' taken by global.editor.project"),
+            "the run as one statement: {line}"
+        );
+        assert!(
+            !line.contains("'2' taken by"),
+            "one thief, one scope, said once: {line}"
         );
     }
 

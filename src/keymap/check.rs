@@ -17,7 +17,7 @@
 
 use std::fmt;
 
-use super::label::Chord;
+use super::label::{self, Chord};
 use super::{ActionId, Keymap, Scope};
 
 /// What claims a key: an action, or a user alias (#559).
@@ -73,9 +73,16 @@ pub(crate) enum Problem {
     },
     /// A written pane line sits under a global binding. An error: the global
     /// scope is read first, so the line could never be reached.
+    ///
+    /// The scopes and keys are **lists**, because one written line meeting
+    /// one global claim is one fault, however many keys and scopes it spans
+    /// (#256, #260): `hit.next = '1-3'` meets the global `0-9` in two scopes
+    /// at once, and six errors for three faults told a reader to correct the
+    /// same line six times. Stored canonical — scopes in [`in_order`], keys
+    /// by chord — so two reports of one keymap compare equal.
     Unreachable {
-        scope: Scope,
-        key: String,
+        scopes: Vec<Scope>,
+        keys: Vec<Chord>,
         written: ActionId,
         global: Claimant,
     },
@@ -87,6 +94,12 @@ pub(crate) enum Problem {
     /// named for the one it holds. `taken_in` is where **this winner** took
     /// the key. `lost_in` is every scope the loser lost it in, whoever took it
     /// there.
+    ///
+    /// `keys` is a list because one line can take several keys from one loser
+    /// — `'global.editor.project' = '1-9'` takes nine digits from
+    /// `global.filters.toggle` — and a panel that truncates must not spend
+    /// nine rows saying one thing (#256). Stored sorted by chord, so the
+    /// sentence never depends on the order the keys were raised in.
     ///
     /// They differ whenever eviction is widened: `hit.next` losing `n` to a
     /// file-view line loses it in the filter pane too, which nothing
@@ -101,7 +114,7 @@ pub(crate) enum Problem {
     /// feel right. Two fields, two names, two facts.
     Displaced {
         taken_in: Vec<Scope>,
-        key: String,
+        keys: Vec<Chord>,
         winner: Claimant,
         loser: ActionId,
         remaining: Vec<String>,
@@ -186,25 +199,39 @@ impl fmt::Display for Problem {
                 }
             }
             Self::Unreachable {
-                scope,
-                key,
+                scopes,
+                keys,
                 written,
                 global,
-            } => write!(
-                f,
-                "'{}' binds '{key}' in the {} scope, but '{}' binds '{key}' in the \
-                 global scope, which recon reads first. '{}' would never get the key. \
-                 Give '{}' another key, or take the key away with '{}' = [].",
-                written.name(),
-                scope.name(),
-                global.name(),
-                written.name(),
-                global.name(),
-                global.name(),
-            ),
+            } => {
+                let listed = label::key_list(keys);
+                let ordered = in_order(scopes);
+                let names: Vec<String> = ordered
+                    .iter()
+                    .map(|scope| scope.name().to_string())
+                    .collect();
+                let pronoun = if keys.len() == 1 {
+                    "the key"
+                } else {
+                    "those keys"
+                };
+                write!(
+                    f,
+                    "'{}' binds {listed} in the {} {}, but '{}' binds {listed} in the \
+                     global scope, which recon reads first. '{}' would never get {pronoun}. \
+                     Give '{}' another key, or take {pronoun} away with '{}' = [].",
+                    written.name(),
+                    join_and(&names),
+                    scope_noun(names.len()),
+                    global.name(),
+                    written.name(),
+                    global.name(),
+                    global.name(),
+                )
+            }
             Self::Displaced {
                 taken_in,
-                key,
+                keys,
                 winner,
                 loser,
                 remaining,
@@ -214,11 +241,12 @@ impl fmt::Display for Problem {
                 // sentence cannot depend on which line provoked the loss.
                 let taken = in_order(taken_in);
                 let lost = in_order(lost_in);
+                let listed = label::key_list(keys);
                 let names: Vec<String> =
                     taken.iter().map(|scope| scope.name().to_string()).collect();
                 write!(
                     f,
-                    "'{}' takes '{key}' from '{}'",
+                    "'{}' takes {listed} from '{}'",
                     winner.name(),
                     loser.name(),
                 )?;
@@ -254,7 +282,7 @@ impl fmt::Display for Problem {
                         lost.iter().map(|scope| scope.name().to_string()).collect();
                     write!(
                         f,
-                        "; '{}' loses '{key}' in the {} {}",
+                        "; '{}' loses {listed} in the {} {}",
                         loser.name(),
                         join_and(&all),
                         scope_noun(all.len()),
@@ -372,7 +400,7 @@ impl Report {
         self.evict.push((scope, key, loser));
         self.warnings.push(Problem::Displaced {
             taken_in: vec![scope],
-            key: key.label(),
+            keys: vec![key],
             winner,
             loser,
             // Both filled once every eviction is known.
@@ -518,6 +546,12 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
             .or_else(|| claim.actions.first())
     };
 
+    // The unreachable raisings gather by (written, global) instead of going
+    // straight into the report: one written line meeting one global claim is
+    // one fault however many keys and scopes it spans (#256, #260). A range
+    // in a two-scope action used to raise every fault once per key per
+    // scope, and a panel that truncates spent its rows repeating one fact.
+    let mut unreachable: Vec<(ActionId, Claimant, Vec<Scope>, Vec<Chord>)> = Vec::new();
     for claim in &claims {
         if !matches!(claim.scope, Scope::Explorer | Scope::View | Scope::Filters) {
             continue;
@@ -534,12 +568,19 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
         if written.contains(&pane) {
             // The user wrote a pane line that the global scope will always
             // answer first. recon would ignore what the file says.
-            report.errors.push(Problem::Unreachable {
-                scope: claim.scope,
-                key: claim.key.label(),
-                written: pane,
-                global: global.clone(),
-            });
+            match unreachable
+                .iter_mut()
+                .find(|(written_id, global_claimant, _, _)| {
+                    *written_id == pane && *global_claimant == *global
+                }) {
+                Some((_, _, scopes, keys)) => {
+                    scopes.push(claim.scope);
+                    keys.push(claim.key);
+                }
+                None => {
+                    unreachable.push((pane, global.clone(), vec![claim.scope], vec![claim.key]));
+                }
+            }
         } else if global.is_written(written) {
             // The user wrote the global line and got what they asked for.
             // The pane default is what it cost.
@@ -547,6 +588,17 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
         }
         // Neither written: two defaults crossing, which `DEFAULT` does not do
         // and `no_default_key_is_in_both_global_and_a_pane` pins.
+    }
+    for (written, global, mut scopes, mut keys) in unreachable {
+        scopes = in_order(&scopes);
+        keys.sort_unstable();
+        keys.dedup();
+        report.errors.push(Problem::Unreachable {
+            scopes,
+            keys,
+            written,
+            global,
+        });
     }
 
     // Pass three (#363): plain characters in the two text-field scopes.
@@ -602,18 +654,23 @@ pub(crate) fn check(built: &Keymap, written: &[ActionId]) -> Report {
 /// Two steps, because the two facts come from different places.
 ///
 /// **What a winner took is gathered from the warnings themselves.** Each
-/// raising recorded the one scope where it saw that winner beat that loser, so
-/// merging the raisings that share a key, a **winner** and a loser rebuilds
-/// exactly the set of scopes that winner took the key in.
+/// raising recorded the one scope where it saw that winner beat that loser,
+/// so merging the raisings that share a **winner** and a loser rebuilds
+/// exactly the set of scopes that winner took the key in, and the set of keys
+/// it took them with.
 ///
-/// Merging on the winner as well as the key and the loser is what keeps both
-/// properties at once. Two raisings of one loss still collapse, by either
-/// route — pass two meeting a global line against each pane, or pass one
-/// meeting a two-scope action's own groups — so a panel that truncates never
-/// spends two rows on one loss. Two *different* lines taking one key from one
-/// two-scope action do not collapse, and neither is credited with the scope
-/// the other took. Merging on the key and loser alone gave the first property
-/// by giving both warnings the same union, and paid for it with the second.
+/// Merging on the winner and the loser is what keeps both properties at once.
+/// Two raisings of one loss still collapse, by either route — pass two
+/// meeting a global line against each pane, or pass one meeting a two-scope
+/// action's own groups — so a panel that truncates never spends two rows on
+/// one loss. One line taking several keys from one loser collapses the same
+/// way (#256): the keys are gathered into the one warning, and the sentence
+/// spells a long run as a range. Two *different* lines taking keys from one
+/// two-scope action still do not collapse, and neither is credited with the
+/// scope the other took — a line names an action, and the action is the
+/// winner, so different lines can never share a warning. Merging on the loser
+/// alone gave the first properties by giving both warnings the same union,
+/// and paid for it with the second.
 ///
 /// **The loser's total loss comes from the evictions**, which is the one place
 /// that knows every row that went: `widen_evictions` removes rows that no pass
@@ -623,7 +680,7 @@ fn fill_scopes(report: &mut Report) {
     for problem in report.warnings.drain(..) {
         let Problem::Displaced {
             taken_in,
-            key,
+            keys,
             winner,
             loser,
             ..
@@ -632,20 +689,30 @@ fn fill_scopes(report: &mut Report) {
             merged.push(problem);
             continue;
         };
-        let (key, winner, loser) = (key.clone(), winner.clone(), *loser);
+        let (keys, winner, loser) = (keys.clone(), winner.clone(), *loser);
         let raised_in = taken_in.clone();
 
         let same = merged.iter_mut().find(|seen| {
             matches!(
                 seen,
-                Problem::Displaced { key: k, winner: w, loser: l, .. }
-                    if *k == key && *w == winner && *l == loser
+                Problem::Displaced { winner: w, loser: l, .. }
+                    if *w == winner && *l == loser
             )
         });
-        if let Some(Problem::Displaced { taken_in, .. }) = same {
+        if let Some(Problem::Displaced {
+            taken_in,
+            keys: seen,
+            ..
+        }) = same
+        {
             for scope in raised_in {
                 if !taken_in.contains(&scope) {
                     taken_in.push(scope);
+                }
+            }
+            for key in keys {
+                if !seen.contains(&key) {
+                    seen.push(key);
                 }
             }
         } else {
@@ -658,7 +725,7 @@ fn fill_scopes(report: &mut Report) {
     for problem in &mut report.warnings {
         let Problem::Displaced {
             taken_in,
-            key,
+            keys,
             loser,
             lost_in,
             ..
@@ -666,11 +733,11 @@ fn fill_scopes(report: &mut Report) {
         else {
             continue;
         };
-        let (lost_key, lost_by) = (key.clone(), *loser);
+        let (lost_keys, lost_by) = (keys.clone(), *loser);
         let lost: Vec<Scope> = evicted
             .iter()
             .filter(|(_, evicted_key, action)| {
-                evicted_key.label() == lost_key && *action == lost_by
+                lost_keys.contains(evicted_key) && *action == lost_by
             })
             .map(|(scope, _, _)| *scope)
             .collect();
@@ -684,13 +751,15 @@ fn fill_scopes(report: &mut Report) {
         // same empty value `Report::displace` built it with.
         debug_assert!(
             !lost.is_empty(),
-            "a displaced warning with no eviction behind it: {lost_by:?} lost {lost_key:?}"
+            "a displaced warning with no eviction behind it: {lost_by:?} lost {lost_keys:?}"
         );
         // Stored in `Scope` order, not only rendered in it. `Problem` derives
         // `PartialEq`, so two reports describing one keymap have to compare
         // equal; leaving the lists in the order the rows happened to go would
         // revive the order bug inside any later dedup, snapshot or cache keyed
-        // on that equality.
+        // on that equality. The keys are stored in chord order for the same
+        // reason: a merged warning gathered them from raisings that may have
+        // come in any order.
         //
         // `Display` keeps its own `in_order` calls regardless, and they are
         // not redundant: they make the comparison set-based for **any**
@@ -700,6 +769,8 @@ fn fill_scopes(report: &mut Report) {
         let ordered = in_order(taken_in);
         *taken_in = ordered;
         *lost_in = in_order(&lost);
+        keys.sort_unstable();
+        keys.dedup();
     }
 }
 
@@ -943,7 +1014,7 @@ mod tests {
             report.warnings,
             vec![Problem::Displaced {
                 taken_in: vec![Scope::Global],
-                key: "o".to_string(),
+                keys: vec![chord("o")],
                 winner: Claimant::Action(ActionId::GlobalQuit),
                 loser: ActionId::GlobalHandOff,
                 remaining: vec![],
@@ -969,7 +1040,7 @@ mod tests {
             vec![
                 Problem::Displaced {
                     taken_in: vec![Scope::Explorer],
-                    key: "j".to_string(),
+                    keys: vec![chord("j")],
                     winner: Claimant::Action(ActionId::GlobalQuit),
                     loser: ActionId::ExplorerDown,
                     remaining: vec!["Down".to_string()],
@@ -977,7 +1048,7 @@ mod tests {
                 },
                 Problem::Displaced {
                     taken_in: vec![Scope::View],
-                    key: "j".to_string(),
+                    keys: vec![chord("j")],
                     winner: Claimant::Action(ActionId::GlobalQuit),
                     loser: ActionId::ViewDown,
                     remaining: vec!["Down".to_string()],
@@ -985,7 +1056,7 @@ mod tests {
                 },
                 Problem::Displaced {
                     taken_in: vec![Scope::Filters],
-                    key: "j".to_string(),
+                    keys: vec![chord("j")],
                     winner: Claimant::Action(ActionId::GlobalQuit),
                     loser: ActionId::FiltersDown,
                     remaining: vec!["Down".to_string()],
@@ -1007,8 +1078,8 @@ mod tests {
         assert_eq!(
             report.errors,
             vec![Problem::Unreachable {
-                scope: Scope::Explorer,
-                key: "q".to_string(),
+                scopes: vec![Scope::Explorer],
+                keys: vec![chord("q")],
                 written: ActionId::ExplorerUp,
                 global: Claimant::Action(ActionId::GlobalQuit),
             }]
@@ -1024,8 +1095,8 @@ mod tests {
         assert_eq!(
             report.errors,
             vec![Problem::Unreachable {
-                scope: Scope::Explorer,
-                key: "=".to_string(),
+                scopes: vec![Scope::Explorer],
+                keys: vec![chord("=")],
                 written: ActionId::ExplorerUp,
                 global: Claimant::Action(ActionId::GlobalReload),
             }],
@@ -1091,8 +1162,8 @@ mod tests {
         assert_eq!(
             report.errors,
             vec![Problem::Unreachable {
-                scope: Scope::Explorer,
-                key: "5".to_string(),
+                scopes: vec![Scope::Explorer],
+                keys: vec![chord("5")],
                 written: ActionId::ExplorerUp,
                 global: Claimant::Action(ActionId::GlobalFiltersToggle),
             }],
@@ -1152,7 +1223,7 @@ mod tests {
             report.warnings,
             vec![Problem::Displaced {
                 taken_in: vec![Scope::Global],
-                key: "5".to_string(),
+                keys: vec![chord("5")],
                 winner: Claimant::Action(ActionId::GlobalEditorProject),
                 loser: ActionId::GlobalFiltersToggle,
                 remaining: ["0", "1", "2", "3", "4", "6", "7", "8", "9"]
@@ -1192,7 +1263,7 @@ mod tests {
             report.warnings,
             vec![Problem::Displaced {
                 taken_in: vec![Scope::View],
-                key: "n".to_string(),
+                keys: vec![chord("n")],
                 winner: Claimant::Action(ActionId::ViewLineEnd),
                 loser: ActionId::HitNext,
                 remaining: vec![],
@@ -1231,7 +1302,7 @@ mod tests {
             vec![
                 Problem::Displaced {
                     taken_in: vec![Scope::View],
-                    key: "n".to_string(),
+                    keys: vec![chord("n")],
                     winner: Claimant::Action(ActionId::ViewLineEnd),
                     loser: ActionId::HitNext,
                     remaining: vec![],
@@ -1239,7 +1310,7 @@ mod tests {
                 },
                 Problem::Displaced {
                     taken_in: vec![Scope::Filters],
-                    key: "n".to_string(),
+                    keys: vec![chord("n")],
                     winner: Claimant::Action(ActionId::FiltersSolo),
                     loser: ActionId::HitNext,
                     remaining: vec![],
@@ -1311,7 +1382,7 @@ mod tests {
             displaced(&global, ActionId::HitNext),
             vec![Problem::Displaced {
                 taken_in: vec![Scope::View, Scope::Filters],
-                key: "n".to_string(),
+                keys: vec![chord("n")],
                 winner: Claimant::Action(ActionId::GlobalQuit),
                 loser: ActionId::HitNext,
                 remaining: vec![],
@@ -1335,7 +1406,7 @@ mod tests {
             displaced(&pane, ActionId::HitPrev),
             vec![Problem::Displaced {
                 taken_in: vec![Scope::View, Scope::Filters],
-                key: "N".to_string(),
+                keys: vec![chord("N")],
                 winner: Claimant::Action(ActionId::HitNext),
                 loser: ActionId::HitPrev,
                 remaining: vec![],
@@ -1405,7 +1476,7 @@ mod tests {
     fn equal_scope_sets_in_another_order_are_not_said_twice() {
         let problem = Problem::Displaced {
             taken_in: vec![Scope::View, Scope::Filters],
-            key: "n".to_string(),
+            keys: vec![chord("n")],
             winner: Claimant::Action(ActionId::ViewLineEnd),
             loser: ActionId::HitNext,
             remaining: vec![],
@@ -1435,7 +1506,7 @@ mod tests {
     fn an_empty_lost_in_prints_no_second_clause() {
         let problem = Problem::Displaced {
             taken_in: vec![Scope::View],
-            key: "n".to_string(),
+            keys: vec![chord("n")],
             winner: Claimant::Action(ActionId::ViewLineEnd),
             loser: ActionId::HitNext,
             remaining: vec![],
@@ -1505,7 +1576,7 @@ mod tests {
     fn an_empty_taken_in_prints_no_scope_phrase() {
         let problem = Problem::Displaced {
             taken_in: vec![],
-            key: "n".to_string(),
+            keys: vec![chord("n")],
             winner: Claimant::Action(ActionId::ViewLineEnd),
             loser: ActionId::HitNext,
             remaining: vec![],
@@ -1537,11 +1608,80 @@ mod tests {
             .collect()
     }
 
+    /// One chord from its label, the way a `Problem` literal spells the keys
+    /// it carries. The label must name exactly one key; a range label would
+    /// make the test claim one key while meaning several.
+    fn chord(label: &str) -> Chord {
+        let chords = super::super::label::chords(label);
+        assert_eq!(chords.len(), 1, "{label:?} must name one key");
+        chords[0]
+    }
+
+    /// An impossible range over a two-scope action said once, not once per
+    /// key per scope (#260).
+    ///
+    /// `hit.next` holds a row in the file view and another in the filter pane,
+    /// so `'hit.next' = '1-3'` met the global `0-9` six times — three keys,
+    /// two scopes, each fault stated twice. Warnings already collapse this
+    /// shape; errors did not.
+    #[test]
+    fn an_impossible_range_over_two_scopes_reports_each_fault_once() {
+        let report = report(&[("hit.next", &["1-3"])]);
+
+        assert_eq!(
+            report.errors.len(),
+            1,
+            "six raisings of one fault must be one error: {report:?}"
+        );
+        let said = report.errors[0].to_string();
+        assert!(said.contains("'1' to '3'"), "the run as a range: {said}");
+        assert!(
+            said.contains("view and filters"),
+            "both scopes the fault spans, in Scope order: {said}"
+        );
+    }
+
+    /// Nine keys of one shape — one written line against one global claim —
+    /// are one message (#256), however many keys the range holds.
+    #[test]
+    fn nine_impossible_keys_of_one_shape_are_one_error() {
+        let report = report(&[("hit.next", &["1-9"])]);
+
+        assert_eq!(
+            report.errors.len(),
+            1,
+            "one line, one thief, said eighteen times: {report:?}"
+        );
+        let said = report.errors[0].to_string();
+        assert!(said.contains("'1' to '9'"), "{said}");
+    }
+
+    /// A written range taking nine keys from one default action is one panel
+    /// warning, not nine (#256): a panel that truncates must not spend nine
+    /// rows on one fact.
+    #[test]
+    fn nine_displacements_of_one_winner_and_loser_are_one_warning() {
+        let report = report(&[("global.editor.project", &["1-9"])]);
+
+        assert_eq!(
+            report.warnings.len(),
+            1,
+            "nine warnings saying one thing: {report:?}"
+        );
+        let said = report.warnings[0].to_string();
+        assert!(
+            said.contains("takes '1' to '9' from 'global.filters.toggle'"),
+            "the nine keys as one range: {said}"
+        );
+        assert_eq!(report.evict.len(), 9, "every key still goes");
+    }
+
     /// No two distinct chords render the same label.
     ///
-    /// This is what makes `fill_scopes` safe to merge warnings on the label
-    /// string rather than on the chord itself: two chords sharing a label would
-    /// fuse two warnings about genuinely different keys.
+    /// This is what makes every message round-trip: a key a warning or an
+    /// eviction names re-spells to the chord it was raised from, and two
+    /// chords sharing a label could not be told apart in a sentence about
+    /// either.
     ///
     /// The property holds by an argument that lives in `keymap/label.rs` and is easy to
     /// lose, which is why it is pinned here, beside the code that relies on it.
@@ -1617,8 +1757,8 @@ mod tests {
             assert!(
                 !seen.iter().any(|(taken, _)| *taken == label),
                 "two distinct chords render {label:?}: {:?} and {chord:?} — \
-                 `fill_scopes` merges on the label, so it would fuse warnings \
-                 about different keys",
+                 a message naming one would name the other, and the two \
+                 could not be told apart",
                 seen.iter()
                     .find(|(taken, _)| *taken == label)
                     .map(|(_, other)| *other),

@@ -212,9 +212,9 @@ impl Chord {
     /// The character of a plain printable character key: no modifier held,
     /// and not the space bar (whose spelling `space` does not read back as a
     /// range end). `None` for every other key — named keys, function keys,
-    /// modified combinations. The help overlay's run-rejoining (#255) asks
-    /// it per label, so a run only spans keys the range grammar itself can
-    /// spell back.
+    /// modified combinations. The help overlay's row rejoining (#255) and
+    /// the sentence lists (#256) ask it per key, so a run only spans keys the
+    /// range grammar itself can spell back.
     pub(crate) fn plain_char(self) -> Option<char> {
         match self.code {
             Code::Char(c) if !c.is_control() && c != ' ' && !self.ctrl && !self.alt => Some(c),
@@ -317,6 +317,72 @@ pub(crate) fn pressed_label(pressed: super::Key) -> String {
     }
 }
 
+/// The keys of a sentence: each key quoted, and a run of three or more
+/// consecutive plain characters spelled as one range — `'1' to '9'`, not
+/// nine quotes (#256).
+///
+/// The same rule the help overlay's row rejoining uses (#255): a run of one
+/// or two keys stays individual, because `1-2` would teach a notation the
+/// rest of the table never uses, to save two characters. Only plain
+/// characters can join — a range is spelled between two of its plain
+/// characters alone, so `Ctrl-e` beside `Ctrl-f`, `F5` beside `F6` and
+/// anything holding `space` are walls.
+///
+/// The keys are sorted by chord first, so the list never depends on the
+/// order the faults were raised in.
+pub(crate) fn key_list(keys: &[Chord]) -> String {
+    // The join a sentence uses: commas between, and before the last.
+    match key_runs(keys).as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The items of a sentence list: one range per run of three or more
+/// consecutive plain characters, one quote per other key. The run rule is
+/// [`key_list`]'s, and the keys are sorted by chord first, so the list never
+/// depends on the order the faults were raised in.
+pub(crate) fn key_runs(keys: &[Chord]) -> Vec<String> {
+    let mut ordered: Vec<Chord> = keys.to_vec();
+    ordered.sort_unstable();
+    ordered.dedup();
+
+    let mut items: Vec<String> = Vec::new();
+    let mut run: Vec<Chord> = Vec::new();
+    for &chord in &ordered {
+        let continues = match (run.last(), chord.plain_char()) {
+            (Some(last), Some(c)) => last
+                .plain_char()
+                .is_some_and(|p| u32::from(p) + 1 == u32::from(c)),
+            _ => false,
+        };
+        if continues {
+            run.push(chord);
+        } else {
+            flush_run(&run, &mut items);
+            run = vec![chord];
+        }
+    }
+    flush_run(&run, &mut items);
+    items
+}
+
+/// One run of the sentence list: three or more consecutive plain characters
+/// become a range, anything shorter is quoted key by key.
+fn flush_run(run: &[Chord], items: &mut Vec<String>) {
+    match run {
+        [first, .., last] if run.len() >= 3 => {
+            items.push(format!("'{}' to '{}'", first.label(), last.label()));
+        }
+        _ => {
+            for chord in run {
+                items.push(format!("'{}'", chord.label()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +447,30 @@ mod tests {
         );
         // `Ctrl-d` is not a range: one key, `d`.
         assert_eq!(codes_of("Ctrl-d"), vec![Code::Char('d')]);
+    }
+
+    /// The sentence list spells long runs of consecutive plain characters as
+    /// a range, so one fact about nine keys is one item and not nine (#256).
+    /// Runs of one or two keys stay individual: `1-2` would teach a notation
+    /// the rest of the table never uses, to save two characters.
+    #[test]
+    fn a_sentence_list_spells_a_long_run_as_a_range() {
+        let list = |labels: &[&str]| -> String {
+            let keys: Vec<Chord> = labels.iter().flat_map(|label| chords(label)).collect();
+            key_list(&keys)
+        };
+
+        assert_eq!(list(&["5"]), "'5'");
+        assert_eq!(list(&["1", "2"]), "'1' and '2'");
+        assert_eq!(list(&["1-3"]), "'1' to '3'");
+        assert_eq!(list(&["a-c", "F5"]), "'a' to 'c' and 'F5'");
+        // A run broken by a non-plain key is two runs, each on its own rule.
+        // Chord order puts plain characters before modified ones, so the run
+        // of digits closes before `Ctrl-e` joins the list.
+        assert_eq!(
+            list(&["1", "2", "Ctrl-e", "3", "4", "5"]),
+            "'1' to '5' and 'Ctrl-e'"
+        );
     }
 
     /// `Ctrl- ` — a prefix and a literal space — is not a readable label, so
