@@ -33,14 +33,21 @@ a filter from a future edit that breaks it.
 
 ## A pattern from a description
 
-On Apple silicon, recon has an optional build that uses Apple's on-device
-model. In the filter editor, you type a request in plain language, for
+You can name a language model in recon's configuration: a local server, or
+a cloud provider that speaks the OpenAI protocol or the Anthropic protocol.
+In the filter editor, you type a request in plain language, for
 example "the timeout errors". The model writes a pattern. recon shows the
 pattern only when it compiles and passes each check. If it fails, recon sends
 the failure back to the model and asks again, up to three times.
 
 The model is a help, not an authority. Your checks decide if the pattern is
 correct.
+
+A request sends some lines of the file to the model: the marked lines and a
+few other lines. A local server keeps these lines on your machine. A remote
+endpoint sends them to that provider. These lines can carry private data,
+such as IP addresses, host names, and robot IDs. So you must choose the
+endpoint with care. A configuration without a model has no request line.
 
 ## Other features
 
