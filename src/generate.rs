@@ -444,6 +444,10 @@ pub(crate) enum Rejection {
         must_match: Vec<String>,
         must_not_match: Vec<String>,
     },
+    /// It compiles and gets every mark right, but matches no line of the
+    /// file (#362): with no must-match mark, the checks alone cannot see
+    /// that the pattern is useless.
+    MatchesNothing,
 }
 
 impl Rejection {
@@ -472,6 +476,16 @@ impl Rejection {
                 );
                 text
             }
+            Self::MatchesNothing => {
+                let mut text = String::new();
+                text.push_str(
+                    "It matches no line of the file, so it cannot be right. Compare \
+                     it with the lines of the file, character by character: keep the \
+                     text the lines to match have in common, and use \\w+, \\d+ or .* \
+                     for the parts that change.\n\n",
+                );
+                text
+            }
         }
     }
 
@@ -479,6 +493,7 @@ impl Rejection {
     pub(crate) fn reason(&self) -> String {
         match self {
             Self::Invalid(error) => format!("does not compile: {error}"),
+            Self::MatchesNothing => "matches no line of the file".to_string(),
             Self::Fails {
                 must_match,
                 must_not_match,
@@ -560,16 +575,19 @@ pub fn parse_answer(answer: &str) -> Result<Candidate, String> {
         key.trim()
             .trim_matches('*')
             .eq_ignore_ascii_case(name)
-            .then(|| value.trim().to_string())
+            .then(|| strip_answer_markup(value).to_string())
     };
     let labelled = |name: &str| answer.lines().find_map(|line| label(line, name));
     let (pattern, explanation) = if let Some(pattern) = labelled("pattern") {
         (pattern, labelled("explanation").unwrap_or_default())
     } else {
-        let mut lines = answer
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with("```"));
+        let mut lines = answer.lines().map(str::trim).filter(|line| {
+            !line.is_empty()
+                    && !line.starts_with("```")
+                    // A line that ends in a colon is prose ("Sure, here is
+                    // the pattern:"), not the pattern (#362).
+                    && !line.ends_with(':')
+        });
         let pattern = lines.next().unwrap_or_default().to_string();
         let rest = lines.collect::<Vec<_>>().join(" ");
         let explanation = label(&rest, "explanation").unwrap_or(rest);
@@ -596,6 +614,20 @@ fn unquote(text: &str) -> &str {
         }
     }
     text
+}
+
+/// The markup an answer invites: a bold key that wraps its colon
+/// (**Pattern:**) leaves its closing marker on the value, and a bold value
+/// wraps the whole thing (**`x`**). Strip a matched wrap, then any stray
+/// leading marker. A trailing `*` stays: `ab*` is a pattern, not markup (#362).
+fn strip_answer_markup(text: &str) -> &str {
+    let text = text.trim();
+    for marker in ["**", "__", "*", "_"] {
+        if text.len() > 2 * marker.len() && text.starts_with(marker) && text.ends_with(marker) {
+            return strip_answer_markup(&text[marker.len()..text.len() - marker.len()]);
+        }
+    }
+    text.trim_start_matches('*').trim()
 }
 
 /// A heading and up to `MARKS_MAX` lines under it, each cut to `LINE_MAX`
@@ -810,6 +842,32 @@ mod tests {
         assert_eq!(
             (candidate.pattern.as_str(), candidate.explanation.as_str()),
             ("a+", "")
+        );
+    }
+
+    /// #362: with no labels, the first line that is not a fence was taken
+    /// as the pattern, so "Sure, here is the pattern:" became the pattern.
+    /// A line that ends in a colon is prose; skip it.
+    #[test]
+    fn an_unlabelled_answer_skips_prose_that_ends_in_a_colon() {
+        let candidate =
+            parse_answer("Sure, here is the pattern:\nERROR \\d\\d\n").expect("a pattern");
+        assert_eq!(candidate.pattern, r"ERROR \d\d");
+        assert!(parse_answer("Sure, here is the pattern:\n").is_err());
+    }
+
+    /// #362: a bold key that wraps its colon (**Pattern:**) left its
+    /// closing marker on the value, so "** `x`" failed to compile and used
+    /// up one of the 3 tries. A trailing `*` is a quantifier, not markup:
+    /// it stays.
+    #[test]
+    fn a_bold_key_leaves_no_markup_on_the_value() {
+        let candidate = parse_answer("**Pattern:** `x`\n**Explanation:** y").expect("a pattern");
+        assert_eq!(candidate.pattern, "x");
+        assert_eq!(candidate.explanation, "y");
+        assert_eq!(
+            parse_answer("pattern: ab*").expect("a pattern").pattern,
+            "ab*"
         );
     }
 
