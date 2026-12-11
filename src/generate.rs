@@ -189,17 +189,25 @@ pub trait Model: Send + Sync {
     fn replied(&self, _delivered: bool) {}
 }
 
-/// The model this build has, or `None` when it has none.
+/// The model this build has, or `None` when it has none. `model` is the
+/// `[model]` table when the config has one (#692): with the provider
+/// feature, the table is the opt-in — no table, no model, because the
+/// provider feature excludes the on-device module from the build. Without
+/// it, the on-device model answers as before.
 #[must_use]
-pub fn system() -> Option<Arc<dyn Model>> {
-    // The Gen 2 providers come first: on a build with both features, the
-    // configured LLM provider is the model the editor talks to.
+pub fn system(model: Option<&crate::config::ModelConfig>) -> Option<Arc<dyn Model>> {
+    // The Gen 2 provider (#692): the table resolves into the provider's
+    // settings, and the compiled-in defaults are its bottom layer.
     #[cfg(feature = "llm-providers")]
-    {
-        Some(Arc::new(providers::ProviderModel))
-    }
+    return model.map(|config| {
+        Arc::new(providers::ProviderModel::new(
+            providers::ProviderSettings::from_config(config),
+        )) as Arc<dyn Model>
+    });
+    // No provider in the build: the on-device model, as before.
     #[cfg(not(feature = "llm-providers"))]
     {
+        let _ = model;
         #[cfg(all(
             feature = "foundation-models",
             target_os = "macos",
@@ -227,13 +235,14 @@ pub fn system() -> Option<Arc<dyn Model>> {
 /// fronted by a proxy that normalizes to `OpenAI` (`LiteLLM`, `OpenRouter`);
 /// recon does not chase schemas.
 ///
-/// The configuration is hardcoded for the proof of concept: the endpoint is
-/// the server on the machine that runs the benchmark. The `[model]` config
-/// table is Gen 2 work.
+/// The configuration is the `[model]` table (#692): `system()` resolves it
+/// into `ProviderSettings`, and the compiled-in defaults are the bottom of
+/// the chain. The key is never in the file — `api_key_env` names the
+/// variable it lives in.
 #[cfg(feature = "llm-providers")]
 mod providers {
     use super::{Cancel, Candidate, Model, PROMPT_INSTRUCTIONS};
-    use std::sync::OnceLock;
+    use std::sync::Mutex;
     use std::time::Duration;
 
     /// The wire protocol a server speaks.
@@ -330,117 +339,179 @@ mod providers {
             .to_string()
     }
 
-    /// The proof of concept's configuration, hardcoded. The `[model]` table
-    /// is Gen 2 work; until then these are the settings, and the key comes
-    /// from the environment.
-    const POC_PROTOCOL: &str = "openai";
-    const POC_BASE_URL: &str = "http://localhost:8000/v1";
+    /// The compiled-in defaults — the bottom layer of the mechanism's chain
+    /// (#692): a table that leaves a key out takes these. The protocol's
+    /// default, `openai`, is chosen in `ProviderSettings`.
+    ///
+    /// A 35B model on a busy machine can take minutes; the editor's own
+    /// cancel is the user's stop, this is the floor under a wedged socket.
+    const DEFAULT_TIMEOUT_SECS: u64 = 300;
     /// The key for providers that need one: `Anthropic`, and some clouds
     /// that speak the `OpenAI` protocol. A local server needs none.
-    const API_KEY_ENV: &str = "RECON_LLM_API_KEY";
+    const DEFAULT_API_KEY_ENV: &str = "RECON_LLM_API_KEY";
     const ANTHROPIC_VERSION: &str = "2023-06-01";
     /// The answer is a pattern line and one explanation line.
     const MAX_TOKENS: u32 = 1024;
-    /// A 35B model on a busy machine can take minutes; the editor's own
-    /// cancel is the user's stop, this is the floor under a wedged socket.
-    const TIMEOUT: Duration = Duration::from_secs(300);
 
-    /// The protocol the proof of concept speaks. The `[model]` config table
-    /// will parse a protocol name from the config; until then it is a
-    /// constant, parsed the same way.
-    fn poc_protocol() -> Protocol {
-        if POC_PROTOCOL.eq_ignore_ascii_case("anthropic") {
-            Protocol::Anthropic
-        } else {
-            Protocol::OpenAi
-        }
+    /// The provider's resolved settings: the `[model]` table plus the
+    /// compiled-in defaults — the bottom layer of the mechanism's chain
+    /// (#692). Resolved once, at construction: a request reads settings,
+    /// not the table.
+    pub(super) struct ProviderSettings {
+        protocol: Protocol,
+        base_url: String,
+        /// The model id to ask for; `None` discovers the server's first
+        /// listed model.
+        model: Option<String>,
+        timeout: Duration,
+        api_key_env: String,
     }
 
-    fn agent() -> &'static ureq::Agent {
-        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-        AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(TIMEOUT).build())
-    }
-
-    /// The protocol's auth, on a request about to be sent.
-    fn with_auth(req: ureq::Request, protocol: Protocol) -> Result<ureq::Request, String> {
-        match protocol {
-            Protocol::OpenAi => match std::env::var(API_KEY_ENV) {
-                Ok(key) => Ok(req.set("authorization", &format!("Bearer {key}"))),
-                // A local server needs no key; a cloud one answers without
-                // it, and the answer's error says so.
-                Err(_) => Ok(req),
-            },
-            Protocol::Anthropic => {
-                let key = std::env::var(API_KEY_ENV).map_err(|_| {
-                    "the Anthropic protocol needs the key in RECON_LLM_API_KEY".to_string()
-                })?;
-                Ok(req
-                    .set("x-api-key", &key)
-                    .set("anthropic-version", ANTHROPIC_VERSION))
+    impl ProviderSettings {
+        /// The table plus the defaults: an absent or empty key takes the
+        /// compiled-in value. An empty `model` discovers, as an absent one
+        /// does — the design's example writes `model = ""` for it.
+        pub(super) fn from_config(config: &crate::config::ModelConfig) -> Self {
+            Self {
+                protocol: if config
+                    .protocol
+                    .as_deref()
+                    .is_some_and(|protocol| protocol.eq_ignore_ascii_case("anthropic"))
+                {
+                    Protocol::Anthropic
+                } else {
+                    Protocol::OpenAi
+                },
+                base_url: config.base_url.clone(),
+                model: config
+                    .model
+                    .as_deref()
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_string),
+                timeout: Duration::from_secs(
+                    config
+                        .timeout_s
+                        .map_or(DEFAULT_TIMEOUT_SECS, std::num::NonZeroU64::get),
+                ),
+                api_key_env: config
+                    .api_key_env
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string()),
             }
         }
     }
 
-    /// The server's first model, asked once and cached. A hardcoded model id
-    /// goes stale when the server's model changes; the list does not. The
-    /// proof of concept has one provider, so one cache.
-    fn model_id(protocol: Protocol, base_url: &str) -> Result<String, String> {
-        static ID: OnceLock<String> = OnceLock::new();
-        if let Some(id) = ID.get() {
-            return Ok(id.clone());
-        }
-        let req = with_auth(agent().get(&protocol.models_url(base_url)), protocol)?;
-        let reply: serde_json::Value = req
-            .call()
-            .map_err(|e| format!("the model list failed: {e}"))?
-            .into_json()
-            .map_err(|e| format!("the model list was not JSON: {e}"))?;
-        let id = reply["data"][0]["id"]
-            .as_str()
-            .ok_or("the server lists no model")?
-            .to_string();
-        Ok(ID.get_or_init(|| id.clone()).clone())
+    /// The provider-backed model: one `[model]` table, resolved once.
+    /// `available` is always true: a ping per editor open is a network
+    /// call, and a dead server surfaces as the request's error. `Cancel`
+    /// cannot stop a request already running — ureq blocks until the answer
+    /// or the timeout. The editor drops a cancelled reply, so a cancel
+    /// costs the wait, not correctness.
+    pub(super) struct ProviderModel {
+        settings: ProviderSettings,
+        agent: ureq::Agent,
+        /// The discovered model id, cached after the first list.
+        model: Mutex<Option<String>>,
     }
 
-    /// One answer: the instructions and the request text, mapped to the
-    /// protocol, sent, and the answer's text read back.
-    fn complete(instructions: &str, text: &str) -> Result<String, String> {
-        let protocol = poc_protocol();
-        let base = POC_BASE_URL;
-        let body = request_body(
-            protocol,
-            &model_id(protocol, base)?,
-            instructions,
-            text,
-            MAX_TOKENS,
-        );
-        let req = with_auth(agent().post(&protocol.answer_url(base)), protocol)?;
-        let response = match req.send_json(&body) {
-            Ok(response) => response,
-            Err(ureq::Error::Status(code, response)) => {
-                let parsed: Result<serde_json::Value, _> = response.into_json();
-                return Err(match parsed {
-                    Ok(value) => parse_error(&value),
-                    Err(_) => format!("the server answered {code}"),
-                });
+    impl ProviderModel {
+        pub(super) fn new(settings: ProviderSettings) -> Self {
+            let agent = ureq::AgentBuilder::new().timeout(settings.timeout).build();
+            Self {
+                settings,
+                agent,
+                model: Mutex::new(None),
             }
-            Err(error) => return Err(format!("the request failed: {error}")),
-        };
-        let reply: serde_json::Value = response
-            .into_json()
-            .map_err(|e| format!("the answer was not JSON: {e}"))?;
-        if reply.get("error").is_some() {
-            return Err(parse_error(&reply));
         }
-        parse_content(protocol, &reply)
-    }
 
-    /// The provider-backed model. `available` is always true: a ping per
-    /// editor open is a network call, and a dead server surfaces as the
-    /// request's error. `Cancel` cannot stop a request already running —
-    /// ureq blocks until the answer or the timeout. The editor drops a
-    /// cancelled reply, so a cancel costs the wait, not correctness.
-    pub(super) struct ProviderModel;
+        /// The protocol's auth, on a request about to be sent.
+        fn with_auth(&self, req: ureq::Request) -> Result<ureq::Request, String> {
+            match self.settings.protocol {
+                Protocol::OpenAi => match std::env::var(&self.settings.api_key_env) {
+                    Ok(key) => Ok(req.set("authorization", &format!("Bearer {key}"))),
+                    // A local server needs no key; a cloud one answers without
+                    // it, and the answer's error says so.
+                    Err(_) => Ok(req),
+                },
+                Protocol::Anthropic => {
+                    let key = std::env::var(&self.settings.api_key_env).map_err(|_| {
+                        format!(
+                            "the Anthropic protocol needs the key in {}",
+                            self.settings.api_key_env
+                        )
+                    })?;
+                    Ok(req
+                        .set("x-api-key", &key)
+                        .set("anthropic-version", ANTHROPIC_VERSION))
+                }
+            }
+        }
+
+        /// The model to ask: the table's, or the server's first listed one,
+        /// asked once and cached. A hardcoded model id goes stale when the
+        /// server's model changes; the list does not.
+        fn model_id(&self) -> Result<String, String> {
+            if let Some(id) = &self.settings.model {
+                return Ok(id.clone());
+            }
+            let mut cache = self
+                .model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(id) = cache.as_ref() {
+                return Ok(id.clone());
+            }
+            let req = self.with_auth(
+                self.agent
+                    .get(&self.settings.protocol.models_url(&self.settings.base_url)),
+            )?;
+            let reply: serde_json::Value = req
+                .call()
+                .map_err(|e| format!("the model list failed: {e}"))?
+                .into_json()
+                .map_err(|e| format!("the model list was not JSON: {e}"))?;
+            let id = reply["data"][0]["id"]
+                .as_str()
+                .ok_or("the server lists no model")?
+                .to_string();
+            *cache = Some(id.clone());
+            Ok(id)
+        }
+
+        /// One answer: the instructions and the request text, mapped to the
+        /// protocol, sent, and the answer's text read back.
+        fn complete(&self, instructions: &str, text: &str) -> Result<String, String> {
+            let body = request_body(
+                self.settings.protocol,
+                &self.model_id()?,
+                instructions,
+                text,
+                MAX_TOKENS,
+            );
+            let req = self.with_auth(
+                self.agent
+                    .post(&self.settings.protocol.answer_url(&self.settings.base_url)),
+            )?;
+            let response = match req.send_json(&body) {
+                Ok(response) => response,
+                Err(ureq::Error::Status(code, response)) => {
+                    let parsed: Result<serde_json::Value, _> = response.into_json();
+                    return Err(match parsed {
+                        Ok(value) => parse_error(&value),
+                        Err(_) => format!("the server answered {code}"),
+                    });
+                }
+                Err(error) => return Err(format!("the request failed: {error}")),
+            };
+            let reply: serde_json::Value = response
+                .into_json()
+                .map_err(|e| format!("the answer was not JSON: {e}"))?;
+            if reply.get("error").is_some() {
+                return Err(parse_error(&reply));
+            }
+            parse_content(self.settings.protocol, &reply)
+        }
+    }
 
     impl Model for ProviderModel {
         fn available(&self) -> bool {
@@ -453,17 +524,56 @@ mod providers {
             text: &str,
             _cancel: &Cancel,
         ) -> Result<Candidate, String> {
-            super::parse_answer(&complete(instructions, text)?)
+            super::parse_answer(&self.complete(instructions, text)?)
         }
 
         fn consolidate(&self, text: &str, _cancel: &Cancel) -> Result<String, String> {
-            super::parse_prompt(&complete(PROMPT_INSTRUCTIONS, text)?)
+            super::parse_prompt(&self.complete(PROMPT_INSTRUCTIONS, text)?)
         }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+        use std::time::Duration;
+
+        /// The settings take the table's values (#692): the table is the
+        /// opt-in, and every key it writes reaches the provider.
+        #[test]
+        fn the_settings_take_the_tables_values() {
+            let config = crate::config::ModelConfig {
+                protocol: Some("anthropic".to_string()),
+                base_url: "http://h/v1".to_string(),
+                model: Some("m".to_string()),
+                timeout_s: Some(std::num::NonZeroU64::new(60).unwrap()),
+                api_key_env: Some("MY_KEY".to_string()),
+            };
+            let settings = ProviderSettings::from_config(&config);
+            assert!(matches!(settings.protocol, Protocol::Anthropic));
+            assert_eq!(settings.base_url, "http://h/v1");
+            assert_eq!(settings.model.as_deref(), Some("m"));
+            assert_eq!(settings.timeout, Duration::from_secs(60));
+            assert_eq!(settings.api_key_env, "MY_KEY");
+        }
+
+        /// An absent or empty value takes the compiled-in default (#692):
+        /// the protocol `openai`, discovery for the model, 300 s, and the
+        /// variable the proof of concept used for the key.
+        #[test]
+        fn an_absent_or_empty_value_takes_the_default() {
+            let config = crate::config::ModelConfig {
+                protocol: None,
+                base_url: "http://h/v1".to_string(),
+                model: Some(String::new()),
+                timeout_s: None,
+                api_key_env: None,
+            };
+            let settings = ProviderSettings::from_config(&config);
+            assert!(matches!(settings.protocol, Protocol::OpenAi));
+            assert_eq!(settings.model, None, "an empty model id discovers");
+            assert_eq!(settings.timeout, Duration::from_secs(300));
+            assert_eq!(settings.api_key_env, "RECON_LLM_API_KEY");
+        }
 
         #[test]
         fn the_urls_follow_the_protocols() {
@@ -1817,10 +1927,22 @@ mod live_bench {
         "FAIL (no pattern passed in 3 tries)".to_string()
     }
 
+    /// The `[model]` table the proof of concept's hardcoded constants
+    /// became (#692): the server the benchmark runs against.
+    fn bench_model_config() -> crate::config::ModelConfig {
+        crate::config::ModelConfig {
+            protocol: None,
+            base_url: "http://localhost:8000/v1".to_string(),
+            model: None,
+            timeout_s: None,
+            api_key_env: None,
+        }
+    }
+
     #[test]
     #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
     fn bench_475() {
-        let model = system().expect("a model on this build");
+        let model = system(Some(&bench_model_config())).expect("a model on this build");
         assert!(model.available(), "the model says it is not available");
         println!("\n================ bench 475 ================");
         for case in case_set().into_iter().take(4) {
@@ -1885,7 +2007,7 @@ mod live_bench {
     #[test]
     #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
     fn bench_wide_475() {
-        let base = system().expect("a model on this build");
+        let base = system(Some(&bench_model_config())).expect("a model on this build");
         assert!(base.available(), "the model says it is not available");
         let temp: Arc<dyn Model> = Arc::new(TempModel::new(1.0).expect("a model"));
 

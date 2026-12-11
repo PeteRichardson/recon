@@ -148,7 +148,7 @@ fn main() -> Result<ExitCode> {
             .with_stdin(stdin_file)
             .with_links(links)
             .with_image_picker(image_picker(term_program, lc_terminal))
-            .with_model(recon::generate::system())
+            .with_model(recon::generate::system(config.model.as_ref()))
             .with_terminate(terminate);
         // On the screen, as the frames are: stdout is for `--emit` (#638).
         if let Some(reporting) = config.terminal_status().terminal(term_program, lc_terminal) {
