@@ -106,10 +106,10 @@ motions throughout.
   highlights every line the pattern matches as you type and counts them.
   Mark lines the pattern must or must not match, and it checks them on every
   key. See [The filter editor](#the-filter-editor).
-- **Ask for a pattern in plain language** — built with the
-  `foundation-models` feature on Apple silicon, the filter editor sends a
-  request to Apple's on-device model and tests the pattern it writes against
-  your marked lines before it shows it. See
+- **Ask for a pattern in plain language** — name a language model in
+  `config.toml`, a local server or a cloud provider, and the filter editor
+  asks it for a pattern and tests the pattern it writes against your marked
+  lines before it shows it. See
   [A pattern from a request](#a-pattern-from-a-request) and
   [Generated filters](#generated-filters).
 - **Skim a directory for hits** — with a filter set and `u` hiding, move
@@ -210,21 +210,26 @@ cargo build --release
 # Binary: ./target/release/recon
 ```
 
-To let the filter editor write patterns with Apple's on-device model
-(macOS 27 on Apple silicon, Apple Intelligence on), build with the
-`foundation-models` feature. It needs Xcode's Swift compiler. On any other
-system the feature builds and does nothing. `recon --version` says which
-build you have.
+To let the filter editor write patterns with a language model you name,
+build with the `llm-providers` feature and add a `[model]` table to
+`config.toml` (see [A pattern from a request](#a-pattern-from-a-request)).
+It works on every OS: any OpenAI-compatible server, local or cloud, or any
+Anthropic endpoint.
 
 ```sh
-cargo build --release --features foundation-models
+cargo build --release --features llm-providers
 ```
+
+A `--features foundation-models` build asks Apple's on-device model instead
+— the older backend, on macOS 27 on Apple silicon with Apple Intelligence
+on. It needs Xcode's Swift compiler; on any other system it builds and
+does nothing. `recon --version` says which build you have.
 
 ### Install to your PATH
 
 ```sh
 cargo install --locked --path .
-cargo install --locked --path . --features foundation-models   # with the on-device model
+cargo install --locked --path . --features llm-providers        # with a configured model
 ```
 
 `--locked` builds with the versions in `Cargo.lock`, the versions CI tests.
@@ -265,12 +270,13 @@ The stamp changes at the next `cargo build` after an edit, a commit, a
 checkout, a `git add` or a new tag. A `cargo build` with no changes stays
 instant.
 
-The last line says whether this build can ask Apple's on-device model
-for a pattern in the filter editor: `on` for a `--features
-foundation-models` build on Apple-silicon macOS, `off` for every other
-build. With `off`, the filter editor has no request line. With `on` and no
-request line, the model is not ready: turn on Apple Intelligence, or wait
-for the model to download.
+The last line says whether this build carries the on-device model: `on`
+for a `--features foundation-models` build on Apple-silicon macOS, `off`
+for every other build. The provider backend is not in this line: a build
+with `--features llm-providers` has its request line when `config.toml`
+names a server in its `[model]` table. With `foundation-models: on` and no
+request line, the on-device model is not ready: turn on Apple Intelligence,
+or wait for the model to download.
 
 ---
 
@@ -1587,12 +1593,33 @@ editor's.
 
 ##### A pattern from a request
 
-On macOS 27 with Apple Intelligence on, a recon built with the
-`foundation-models` feature (see [From source](#from-source)) can write the
-pattern for you. The panel then has a **request** line under the pattern.
-`Ctrl-g` moves the keys to it, and it is also in the `Tab` ring between the
-pattern and the lines. Type what you want, in plain language — `the timeout
-errors, but not the DEMO runs` — and press `Enter`.
+A recon built with the `llm-providers` feature (see
+[From source](#from-source)) can write the pattern for you, with a language
+model you name. Add a `[model]` table to `config.toml` — recon never writes
+it:
+
+```toml
+[model]
+protocol = "openai"                  # or "anthropic"; "openai" is the default
+base_url = "http://localhost:8000/v1"
+model = ""                           # optional: the server's first listed model
+timeout_s = 300                      # optional; 300 when absent
+api_key_env = "RECON_LLM_API_KEY"    # optional; a variable name, never a key
+```
+
+`base_url` is the only required key. `protocol` picks the wire protocol:
+recon speaks OpenAI Chat Completions and Anthropic Messages, so any
+OpenAI-compatible server works — Ollama, LM Studio, vLLM, most cloud
+providers, and Gemini through its compatibility endpoint — and any
+Anthropic endpoint works. A server that speaks neither can be fronted by
+LiteLLM or OpenRouter, which normalize their protocols to OpenAI's. The API
+key lives in the environment, in the variable `api_key_env` names; a local
+server needs none.
+
+The panel then has a **request** line under the pattern. `Ctrl-g` moves the
+keys to it, and it is also in the `Tab` ring between the pattern and the
+lines. Type what you want, in plain language — `the timeout errors, but not
+the DEMO runs` — and press `Enter`.
 
 - The request runs in the background. The editor keeps working, and the
   status row shows `asking the model, try 1 of 3, 2 s · Esc cancels`. `Esc`
@@ -1606,6 +1633,7 @@ errors, but not the DEMO runs` — and press `Enter`.
   pattern does not compile, or fails a marked line, recon sends the error
   or the failed lines back to the model and asks again, up to 3 tries in
   all. You see only a pattern that compiles and passes all of your marks.
+  The checks are the authority: the model is a help, not an authority.
   When all 3 tries fail, the pattern does not change, and the panel shows
   the last pattern and why it failed. An error from the model itself stops
   at once.
@@ -1618,6 +1646,13 @@ errors, but not the DEMO runs` — and press `Enter`.
   pattern in steps: `the timeout errors`, then `not the DEMO runs`. A
   request that you cancel, or that fails, is not kept. The prompt does not
   change until you save.
+
+**Privacy.** The lines a request sends leave with the request. A local
+server keeps them on your machine; a remote endpoint sends them to that
+provider. These logs carry IPs, hostnames, robot IDs, so which endpoint you
+name is a privacy decision, made per configuration: the `[model]` table is
+the opt-in, and a build with neither model feature has no request line at
+all.
 
 ##### One prompt for the session
 
@@ -1656,11 +1691,12 @@ failed checks. `=` on a line removes its line mark and its phrase marks.
 Phrase marks last only while the editor is open; `Enter` does not keep
 them as examples. A drag over a phrase mark replaces it.
 
-Without the feature, on Linux, or when the model is not ready (Apple
-Intelligence off, or the model still downloading), there is no request
-line, no error, and everything else in the editor works as before. recon
-asks whether the model is ready each time the editor opens. `recon --version`
-says `foundation-models: on` or `off`, so you can tell the two apart.
+Without the feature, or without the `[model]` table, there is no request
+line, no error, and everything else in the editor works as before. A
+`--features foundation-models` build on Apple silicon asks Apple's
+on-device model instead of a provider — the older backend this feature
+replaced. recon asks whether that model is ready each time the editor
+opens, and `recon --version` says `foundation-models: on` or `off`.
 
 ##### Generated filters
 
@@ -1690,7 +1726,7 @@ from the prompt` after the prompt.
   request, and `Ctrl-z` goes back to the pattern from before.
 - recon changes a pattern only when you send a request or press `Ctrl-r`.
   It never writes a pattern again when it loads `filters.toml`, and never
-  because a new macOS changed the model.
+  because the server's model changed.
 
 #### Code filters
 

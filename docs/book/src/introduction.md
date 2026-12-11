@@ -103,9 +103,10 @@ The *filter editor* shows the full file while you type a pattern, and
 highlights each line that matches. You can mark lines that the pattern must
 match or must not match, and recon checks these marks after each key. When
 you save the filter, recon keeps the marked lines as examples. Later, a
-change that fails an example does not replace the pattern. On Apple silicon,
-an optional build can ask an on-device model to write the pattern from a
-description in plain language. See [About the filter editor](filter-editor.md).
+change that fails an example does not replace the pattern. recon can also
+ask a language model that you configure — a local server or a cloud
+provider — to write the pattern from a description in plain language. See
+[About the filter editor](filter-editor.md).
 
 ### Filters that use other filters
 
