@@ -147,6 +147,11 @@ unicode-width = "0.2"
 devicons = "0.6.13"
 jiff = "0.2.35"
 serde = { version = "1.0.229", features = ["derive"] }
+# The #475 alternative, proof of concept: the local LLM over the OpenAI
+# protocol, behind the `openai-models` feature. HTTP only — the endpoint is
+# localhost, so no TLS crates.
+ureq = { version = "2", default-features = false, features = ["json"], optional = true }
+serde_json = { version = "1", optional = true }
 # Read-only on purpose: `default-features = false` drops the `display` feature,
 # which is the serializer. `toml::to_string` therefore does not exist in this
 # build, so the "recon never writes config.toml" decision cannot be broken by
@@ -244,6 +249,11 @@ csv = "1.4.0"
 # line, as without the feature.
 [features]
 foundation-models = ["dep:fm-rs"]
+# The #475 alternative, proof of concept: the maintainer's local LLM over
+# the OpenAI protocol, with hardcoded configuration in src/generate.rs.
+# Experimental and undocumented; it replaces the model behind the filter
+# editor's request line when the feature is on.
+openai-models = ["dep:ureq", "dep:serde_json"]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
 # put over fd 0 so the writer gets SIGPIPE. `dup2_stdin` is the safe form of
