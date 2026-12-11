@@ -1604,28 +1604,26 @@ mod live_bench {
         let content = std::fs::read_to_string(case.path).expect("read the log");
         let lines: Vec<&str> = content.lines().collect();
         let pick = |ns: &[usize]| -> Vec<&str> { ns.iter().map(|&n| lines[n - 1]).collect() };
-        match verify(
+        if let Err(rejection) = verify(
             pattern,
             Engine::Standard,
             DEFAULT_STEP_LIMIT,
             &pick(&case.must_match),
             &pick(&case.must_not_match),
         ) {
-            Err(rejection) => format!("WOULD FAIL: {}", rejection.reason()),
-            Ok(()) => {
-                let regex = LineRegex::new(pattern, Engine::Standard).expect("compiles");
-                let hits = lines
-                    .iter()
-                    .filter(|line| regex.is_match(line, DEFAULT_STEP_LIMIT))
-                    .count();
-                let low = case.expected;
-                let high = (case.expected * 3).max(case.expected + 1);
-                if hits < low || hits > high {
-                    format!("PASS-WEAK: matches {hits} (expected {})", case.expected)
-                } else {
-                    format!("PASS-USEFUL: matches {hits} (expected {})", case.expected)
-                }
-            }
+            return format!("WOULD FAIL: {}", rejection.reason());
+        }
+        let regex = LineRegex::new(pattern, Engine::Standard).expect("compiles");
+        let hits = lines
+            .iter()
+            .filter(|line| regex.is_match(line, DEFAULT_STEP_LIMIT))
+            .count();
+        let low = case.expected;
+        let high = (case.expected * 3).max(case.expected + 1);
+        if hits < low || hits > high {
+            format!("PASS-WEAK: matches {hits} (expected {})", case.expected)
+        } else {
+            format!("PASS-USEFUL: matches {hits} (expected {})", case.expected)
         }
     }
 
