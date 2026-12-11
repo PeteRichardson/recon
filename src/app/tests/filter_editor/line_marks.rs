@@ -36,6 +36,26 @@ fn an_origin_line_with_a_carriage_return_is_left_unmarked() {
     assert_eq!(editor(&app).cursor, 1, "the cursor still lands on origin");
 }
 
+/// #390: on a file with no lines the mark keys landed on line 0, which
+/// does not exist, and Enter then refused with a check that failed on
+/// nothing. A file with no lines has nothing to mark.
+#[test]
+fn marking_on_an_empty_file_marks_nothing() {
+    let mut app = app_over_file("marks_empty_file", "");
+    open_editor(&mut app);
+    focus_field(&mut app, EditorFocus::Lines);
+    key(&mut app, KeyCode::Char('+'));
+    assert!(
+        marks(&app).is_empty(),
+        "a mark landed on a file with no lines"
+    );
+    key(&mut app, KeyCode::Char('-'));
+    assert!(
+        marks(&app).is_empty(),
+        "the clear-mark path landed on a file with no lines"
+    );
+}
+
 #[test]
 fn f_big_c_from_the_file_view_marks_the_cursor_line_too() {
     let mut app = app_with_two_filters("marks_c_from_view");

@@ -186,6 +186,28 @@ fn undo_goes_back_to_the_pattern_before_the_models() {
     assert_eq!(editor(&app).field.pattern, "ERROR");
 }
 
+/// #390: a pattern typed while the request runs must survive the reply.
+/// The typing record refuses a pattern that does not compile, so the
+/// reply path keeps the field's content as a version itself, and
+/// Ctrl-z goes back to it.
+#[test]
+fn a_pattern_typed_while_the_model_works_survives_the_reply() {
+    let (mut app, harness) = app_with_model("fe_typing_while_asking", true, Ok(candidate("ERROR")));
+    open_editor(&mut app);
+    ask(&mut app, "the errors");
+    focus_field(&mut app, EditorFocus::Pattern);
+    typed(&mut app, "foo(");
+    harness.answer();
+    take_reply(&mut app);
+    assert_eq!(
+        editor(&app).field.pattern,
+        "ERROR",
+        "the reply was not taken"
+    );
+    ctrl(&mut app, KeyCode::Char('z'));
+    assert_eq!(editor(&app).field.pattern, "foo(");
+}
+
 #[test]
 fn undo_after_a_first_pattern_from_the_model_empties_the_field() {
     let (mut app, harness) = app_with_model("fe_undo_empty", true, Ok(candidate("ERROR")));
