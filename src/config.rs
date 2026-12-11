@@ -51,6 +51,9 @@ pub(crate) const VERSION: &str = env!("RECON_VERSION");
 /// editor has no request line both in a build without it and on a Mac whose
 /// model is not ready, so this is the way to tell the two apart.
 ///
+/// The provider backend is not in these lines: [`long_version_with_model`]
+/// puts the `[model]` table under them (#695).
+///
 /// `on` under the same `cfg` that gives `generate::system` a model.
 #[cfg(all(
     feature = "foundation-models",
@@ -70,6 +73,93 @@ pub(crate) const LONG_VERSION: &str = concat!(
     include_str!(concat!(env!("OUT_DIR"), "/long_version.txt")),
     "\nfoundation-models: off"
 );
+
+/// The whole `--version` answer, model line included (#695): the build
+/// lines, then what the `[model]` table names — the protocol, the server,
+/// and the model — because the active backend is a fact about the
+/// configuration, and the static line could not say it. A build without the
+/// provider feature has no model line: its `foundation-models:` line
+/// already names its backend.
+pub(crate) fn long_version_with_model() -> String {
+    #[cfg(feature = "llm-providers")]
+    {
+        let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+        let file = match version_config_path(&args, std::env::var_os("RECON_CONFIG")) {
+            // `-c` names a file: a file that is not there is an error, the
+            // same as for the running app (#537).
+            Some(path) => load_named(&path),
+            None => load_file(),
+        };
+        format!("{LONG_VERSION}\n{}", model_line(file))
+    }
+    #[cfg(not(feature = "llm-providers"))]
+    {
+        LONG_VERSION.to_string()
+    }
+}
+
+/// The config file `--version` reads (#695): the one `-c`/`--config` names,
+/// or `$RECON_CONFIG` — the same ladder clap walks for the running app, in
+/// the two spellings and the one variable it accepts. `None` when neither
+/// is there: the default `config.toml`.
+#[cfg(feature = "llm-providers")]
+fn version_config_path(
+    args: &[std::ffi::OsString],
+    config_env: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let arg = arg.to_string_lossy();
+        if (arg == "-c" || arg == "--config")
+            && let Some(path) = args.next()
+        {
+            return Some(PathBuf::from(path));
+        }
+        if let Some(rest) = arg.strip_prefix("--config=") {
+            return Some(PathBuf::from(rest));
+        }
+    }
+    config_env.map(PathBuf::from)
+}
+
+/// The `model:` line of `--version` (#695), from the config file as it
+/// loaded: the table's protocol, server and model, or why there is none. A
+/// file recon could not read says so here rather than stopping the command:
+/// `--version` is what a user reaches for when recon refuses their file.
+#[cfg(feature = "llm-providers")]
+fn model_line(file: Result<FileConfig, ConfigError>) -> String {
+    match file {
+        Err(error) => format!("model: {error}"),
+        Ok(file) => match file.model {
+            None => {
+                "model: none — no [model] table; the filter editor has no request line".to_string()
+            }
+            Some(model) => {
+                // The same rule `ProviderSettings::from_config` resolves by:
+                // anything but "anthropic" is the OpenAI protocol.
+                let protocol = if model
+                    .protocol
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case("anthropic"))
+                {
+                    "anthropic"
+                } else {
+                    "openai"
+                };
+                match model.model.filter(|id| !id.is_empty()) {
+                    Some(id) => format!(
+                        "model: {protocol} protocol at {}, asking for {id}",
+                        model.base_url
+                    ),
+                    None => format!(
+                        "model: {protocol} protocol at {}, using the server's first listed model",
+                        model.base_url
+                    ),
+                }
+            }
+        },
+    }
+}
 
 /// The fully resolved configuration the app runs on.
 ///
@@ -2625,6 +2715,81 @@ mod tests {
         assert_eq!(
             lines.last(),
             Some(&format!("foundation-models: {expected}").as_str())
+        );
+    }
+
+    /// #695: the file `--version` reads follows the flags: `-c PATH`,
+    /// `--config PATH`, `--config=PATH`, then `$RECON_CONFIG`, then nothing.
+    #[cfg(feature = "llm-providers")]
+    #[test]
+    fn the_version_config_path_follows_the_flags() {
+        fn at(args: &[&str]) -> Option<PathBuf> {
+            version_config_path(
+                &args
+                    .iter()
+                    .map(|a| std::ffi::OsString::from(*a))
+                    .collect::<Vec<_>>(),
+                None,
+            )
+        }
+        assert_eq!(
+            at(&["recon", "-c", "/tmp/a.toml", "--version"]),
+            Some(PathBuf::from("/tmp/a.toml"))
+        );
+        assert_eq!(
+            at(&["recon", "--config", "/tmp/b.toml"]),
+            Some(PathBuf::from("/tmp/b.toml"))
+        );
+        assert_eq!(
+            at(&["recon", "--config=/tmp/c.toml"]),
+            Some(PathBuf::from("/tmp/c.toml"))
+        );
+        assert_eq!(at(&["recon", "--version"]), None);
+        assert_eq!(
+            version_config_path(
+                &["recon"].map(std::ffi::OsString::from),
+                Some(std::ffi::OsString::from("/tmp/d.toml"))
+            ),
+            Some(PathBuf::from("/tmp/d.toml"))
+        );
+    }
+
+    /// #695: the `model:` line names the protocol, the server and the model,
+    /// and says why there is none.
+    #[cfg(feature = "llm-providers")]
+    #[test]
+    fn the_model_line_names_the_table() {
+        let table = |protocol: Option<&str>, model: Option<&str>| FileConfig {
+            model: Some(ModelConfig {
+                protocol: protocol.map(str::to_string),
+                base_url: "http://h/v1".to_string(),
+                model: model.map(str::to_string),
+                timeout_s: None,
+                api_key_env: None,
+            }),
+            ..FileConfig::default()
+        };
+        assert_eq!(
+            model_line(Ok(table(None, Some("m")))),
+            "model: openai protocol at http://h/v1, asking for m"
+        );
+        assert_eq!(
+            model_line(Ok(table(Some("ANTHROPIC"), None))),
+            "model: anthropic protocol at http://h/v1, using the server's first listed model"
+        );
+        assert_eq!(
+            model_line(Ok(FileConfig::default())),
+            "model: none — no [model] table; the filter editor has no request line"
+        );
+        let source = toml::from_str::<FileConfig>("[keymap\n").expect_err("not valid TOML");
+        let broken = ConfigError::Parse {
+            path: "/tmp/x.toml".into(),
+            source,
+        };
+        let line = model_line(Err(broken));
+        assert!(
+            line.starts_with("model: invalid config file /tmp/x.toml"),
+            "{line}"
         );
     }
 

@@ -242,7 +242,8 @@ pub fn system(model: Option<&crate::config::ModelConfig>) -> Option<Arc<dyn Mode
 #[cfg(feature = "llm-providers")]
 mod providers {
     use super::{Cancel, Candidate, Model, PROMPT_INSTRUCTIONS};
-    use std::sync::Mutex;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     /// The wire protocol a server speaks.
@@ -339,6 +340,34 @@ mod providers {
             .to_string()
     }
 
+    /// #695: whether a transport error is the agent's timeout. ureq 2 has
+    /// no timeout kind of its own: the timeout surfaces as an `Io` error
+    /// whose source is an `io::Error` of kind `TimedOut`.
+    fn timed_out(error: &ureq::Transport) -> bool {
+        use std::error::Error as _;
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
+    }
+
+    /// #695: the error a dead or silent server gives, naming the server and
+    /// the URL it was asked at. A timeout names the knob that bounds it;
+    /// anything else says the server could not be reached, because "the
+    /// request failed" on its own does not tell the user what to check.
+    fn unreachable(settings: &ProviderSettings, error: &ureq::Transport) -> String {
+        let url = settings.protocol.answer_url(&settings.base_url);
+        if timed_out(error) {
+            format!(
+                "the server at {url} did not answer within {} s; \
+raise timeout_s in [model] if the server needs longer",
+                settings.timeout.as_secs()
+            )
+        } else {
+            format!("the server at {url} could not be reached: {error}")
+        }
+    }
+
     /// The compiled-in defaults — the bottom layer of the mechanism's chain
     /// (#692): a table that leaves a key out takes these. The protocol's
     /// default, `openai`, is chosen in `ProviderSettings`.
@@ -403,11 +432,19 @@ mod providers {
 
     /// The provider-backed model: one `[model]` table, resolved once.
     /// `available` is always true: a ping per editor open is a network
-    /// call, and a dead server surfaces as the request's error. `Cancel`
-    /// cannot stop a request already running — ureq blocks until the answer
-    /// or the timeout. The editor drops a cancelled reply, so a cancel
-    /// costs the wait, not correctness.
+    /// call, and a dead server surfaces as the request's error, which names
+    /// the server (#695). A cancel stops the wait itself (#695): the HTTP
+    /// call runs on a thread of its own, and the cancel hook wakes the
+    /// worker at once. The orphan runs to the server's answer or the
+    /// timeout floor, and its late reply has nowhere to go.
     pub(super) struct ProviderModel {
+        inner: Arc<Inner>,
+    }
+
+    /// The state a request needs, shared with the thread that runs it: an
+    /// `Arc`, so the thread can outlive the call that spawned it when a
+    /// cancel leaves the request orphaned (#695).
+    struct Inner {
         settings: ProviderSettings,
         agent: ureq::Agent,
         /// The discovered model id, cached after the first list.
@@ -418,12 +455,60 @@ mod providers {
         pub(super) fn new(settings: ProviderSettings) -> Self {
             let agent = ureq::AgentBuilder::new().timeout(settings.timeout).build();
             Self {
-                settings,
-                agent,
-                model: Mutex::new(None),
+                inner: Arc::new(Inner {
+                    settings,
+                    agent,
+                    model: Mutex::new(None),
+                }),
             }
         }
 
+        /// One answer, and a cancel ends the wait for it (#695): the call
+        /// runs on a thread of its own, and the cancel hook wakes this one
+        /// the moment the request is cancelled. A request cancelled before
+        /// it starts never reaches the server.
+        fn complete(
+            &self,
+            instructions: &str,
+            text: &str,
+            cancel: &Cancel,
+        ) -> Result<String, String> {
+            /// What wakes the wait: the answer, or the cancel.
+            enum Wake {
+                Answer(Result<String, String>),
+                Cancelled,
+            }
+            let (tx, rx) = mpsc::channel();
+            let stopper = tx.clone();
+            if !cancel.on_cancel(move || {
+                let _ = stopper.send(Wake::Cancelled);
+            }) {
+                return Err("cancelled".to_string());
+            }
+            let inner = Arc::clone(&self.inner);
+            // Owned, so the thread can outlive the call when a cancel
+            // leaves the request orphaned (#695).
+            let instructions = instructions.to_string();
+            let text = text.to_string();
+            std::thread::Builder::new()
+                .name("recon-provider-request".to_string())
+                .spawn(move || {
+                    let answer = inner.complete_blocking(&instructions, &text);
+                    let _ = tx.send(Wake::Answer(answer));
+                })
+                .map_err(|err| format!("cannot start the request thread: {err}"))?;
+            match rx.recv() {
+                Ok(Wake::Answer(answer)) => answer,
+                // The hook fired. Whatever the orphan does next, its reply
+                // has nowhere to go, and the agent's timeout bounds it.
+                Ok(Wake::Cancelled) => Err("cancelled".to_string()),
+                // Both senders gone with no answer: the request thread died.
+                Err(_) => Err("the request thread stopped".to_string()),
+            }
+        }
+    }
+
+    impl Inner {
         /// The protocol's auth, on a request about to be sent.
         fn with_auth(&self, req: ureq::Request) -> Result<ureq::Request, String> {
             match self.settings.protocol {
@@ -467,7 +552,13 @@ mod providers {
             )?;
             let reply: serde_json::Value = req
                 .call()
-                .map_err(|e| format!("the model list failed: {e}"))?
+                .map_err(|error| match error {
+                    // #695: name the server a dead or silent one ran into.
+                    ureq::Error::Transport(transport) => unreachable(&self.settings, &transport),
+                    other @ ureq::Error::Status(..) => {
+                        format!("the model list failed: {other}")
+                    }
+                })?
                 .into_json()
                 .map_err(|e| format!("the model list was not JSON: {e}"))?;
             let id = reply["data"][0]["id"]
@@ -479,8 +570,9 @@ mod providers {
         }
 
         /// One answer: the instructions and the request text, mapped to the
-        /// protocol, sent, and the answer's text read back.
-        fn complete(&self, instructions: &str, text: &str) -> Result<String, String> {
+        /// protocol, sent, and the answer's text read back. The blocking
+        /// half of `complete`, on the thread that carries the request.
+        fn complete_blocking(&self, instructions: &str, text: &str) -> Result<String, String> {
             let body = request_body(
                 self.settings.protocol,
                 &self.model_id()?,
@@ -501,7 +593,10 @@ mod providers {
                         Err(_) => format!("the server answered {code}"),
                     });
                 }
-                Err(error) => return Err(format!("the request failed: {error}")),
+                // #695: name the server a dead or silent one ran into.
+                Err(ureq::Error::Transport(transport)) => {
+                    return Err(unreachable(&self.settings, &transport));
+                }
             };
             let reply: serde_json::Value = response
                 .into_json()
@@ -522,13 +617,13 @@ mod providers {
             &self,
             instructions: &str,
             text: &str,
-            _cancel: &Cancel,
+            cancel: &Cancel,
         ) -> Result<Candidate, String> {
-            super::parse_answer(&self.complete(instructions, text)?)
+            super::parse_answer(&self.complete(instructions, text, cancel)?)
         }
 
-        fn consolidate(&self, text: &str, _cancel: &Cancel) -> Result<String, String> {
-            super::parse_prompt(&self.complete(PROMPT_INSTRUCTIONS, text)?)
+        fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
+            super::parse_prompt(&self.complete(PROMPT_INSTRUCTIONS, text, cancel)?)
         }
     }
 
@@ -536,6 +631,220 @@ mod providers {
     mod tests {
         use super::*;
         use std::time::Duration;
+
+        /// The provider at `base_url`, with a model id set so no discovery
+        /// call runs, and a key variable no server ever sees.
+        fn model_at(base_url: &str, timeout_s: u64) -> ProviderModel {
+            let config = crate::config::ModelConfig {
+                protocol: None,
+                base_url: base_url.to_string(),
+                model: Some("m".to_string()),
+                timeout_s: std::num::NonZeroU64::new(timeout_s),
+                api_key_env: Some("RECON_TEST_KEY_THAT_IS_NOT_SET".to_string()),
+            };
+            ProviderModel::new(ProviderSettings::from_config(&config))
+        }
+
+        /// A one-shot HTTP server on a local port (#695): it takes one
+        /// connection, waits `delay`, keeps the request it is sent, and
+        /// answers `response`. It gives the tests a server real enough for
+        /// ureq, slow enough to cancel, and a look at the wire shape of the
+        /// request, checked where the request is, not where it is built.
+        fn stub_server(
+            delay: Duration,
+            response: serde_json::Value,
+        ) -> (String, std::thread::JoinHandle<serde_json::Value>) {
+            use std::io::{Read as _, Write as _};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let port = listener.local_addr().expect("port").port();
+            let handle = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().expect("accept");
+                std::thread::sleep(delay);
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    let read = socket.read(&mut byte).expect("read head");
+                    assert_eq!(read, 1, "the connection closed mid-header");
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse().ok())?
+                    })
+                    .unwrap_or(0);
+                let mut body = vec![0u8; length];
+                socket.read_exact(&mut body).expect("read body");
+                let request: serde_json::Value =
+                    serde_json::from_slice(&body).expect("the request is JSON");
+                let answer = response.to_string();
+                let out = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = socket.write_all(out.as_bytes());
+                let _ = socket.flush();
+                request
+            });
+            (format!("http://127.0.0.1:{port}/v1"), handle)
+        }
+
+        /// #695: the save-time consolidation, over the `OpenAI` protocol:
+        /// the instructions go as a system message, and the prompt is read
+        /// back from the choice message. The step that was implemented and
+        /// never exercised, exercised.
+        #[test]
+        fn the_consolidation_runs_over_the_openai_protocol() {
+            let reply = serde_json::json!({"choices": [{"message": {"content":
+                "prompt: the timeout errors\nexplanation: merged"}}]});
+            let (base_url, server) = stub_server(Duration::ZERO, reply);
+            let model = model_at(&base_url, 5);
+            let prompt = model
+                .consolidate(
+                    "the timeout errors and not the DEMO runs",
+                    &Cancel::default(),
+                )
+                .expect("the consolidation");
+            assert_eq!(prompt, "the timeout errors");
+            let request = server.join().expect("the server");
+            assert_eq!(request["messages"][0]["role"], "system");
+            assert_eq!(request["messages"][0]["content"], PROMPT_INSTRUCTIONS);
+            assert_eq!(
+                request["messages"][1]["content"],
+                "the timeout errors and not the DEMO runs"
+            );
+        }
+
+        /// #695: the same step over the `Anthropic` protocol: the instructions
+        /// as a top-level `system` parameter, `max_tokens` set, and the
+        /// prompt read from the text blocks.
+        #[test]
+        fn the_consolidation_runs_over_the_anthropic_protocol() {
+            // The protocol asks for a key. A variable of its own, set for
+            // this test alone, so no other test's key is in the way.
+            unsafe { std::env::set_var("RECON_TEST_ANTHROPIC_KEY_695", "test-key") };
+            let config = crate::config::ModelConfig {
+                protocol: Some("anthropic".to_string()),
+                base_url: String::new(), // set below, once the port is known
+                model: Some("m".to_string()),
+                timeout_s: std::num::NonZeroU64::new(5),
+                api_key_env: Some("RECON_TEST_ANTHROPIC_KEY_695".to_string()),
+            };
+            let reply = serde_json::json!({"content": [
+                {"type": "thinking", "thinking": "hmm"},
+                {"type": "text", "text": "prompt: the timeout errors"}
+            ]});
+            let (base_url, server) = stub_server(Duration::ZERO, reply);
+            let config = crate::config::ModelConfig { base_url, ..config };
+            let model = ProviderModel::new(ProviderSettings::from_config(&config));
+            let prompt = model
+                .consolidate(
+                    "the timeout errors and not the DEMO runs",
+                    &Cancel::default(),
+                )
+                .expect("the consolidation");
+            assert_eq!(prompt, "the timeout errors");
+            let request = server.join().expect("the server");
+            assert_eq!(request["system"], PROMPT_INSTRUCTIONS);
+            assert_eq!(request["max_tokens"], MAX_TOKENS);
+            assert_eq!(
+                request["messages"][0]["content"],
+                "the timeout errors and not the DEMO runs"
+            );
+        }
+
+        /// #695: the consolidation against a real server, the run the step
+        /// never had. Ignored like the rest of the live benches: it asks a
+        /// server, the one `bench_model_config` names.
+        #[test]
+        #[ignore = "live run: asks the server the bench config names"]
+        fn the_consolidation_answers_a_real_server() {
+            let config = super::super::live_bench::bench_model_config();
+            let model = ProviderModel::new(ProviderSettings::from_config(&config));
+            let prompt = model
+                .consolidate(
+                    "the timeout errors, and then not the DEMO runs",
+                    &Cancel::default(),
+                )
+                .expect("the server answered");
+            println!("consolidated prompt: {prompt}");
+            assert!(prompt.lines().count() >= 1, "the prompt was empty");
+        }
+
+        /// #695: a dead server is named in the error. The editor shows the
+        /// error under "the model gave no pattern:", so it has to say which
+        /// server could not be reached.
+        #[test]
+        fn a_dead_server_is_named_in_the_error() {
+            // A port nothing listens on: bound, then dropped.
+            let port = std::net::TcpListener::bind("127.0.0.1:0")
+                .expect("bind")
+                .local_addr()
+                .expect("port")
+                .port();
+            let model = model_at(&format!("http://127.0.0.1:{port}/v1"), 5);
+            let answer = model.generate("instructions", "the request", &Cancel::default());
+            let error = answer.expect_err("a dead server answered");
+            assert!(
+                error.contains(&format!("127.0.0.1:{port}")),
+                "the error does not name the server: {error}"
+            );
+            assert!(
+                error.contains("could not be reached"),
+                "the error does not say what happened: {error}"
+            );
+        }
+
+        /// #695: a silent server runs into the timeout, and the error says
+        /// so and names the knob that bounds it.
+        #[test]
+        fn a_silent_server_runs_into_the_timeout_and_says_so() {
+            let (base_url, _server) = stub_server(Duration::from_secs(6), serde_json::json!({}));
+            let model = model_at(&base_url, 1);
+            let answer = model.generate("instructions", "the request", &Cancel::default());
+            let error = answer.expect_err("a silent server answered");
+            assert!(
+                error.contains("did not answer within 1 s"),
+                "the error does not name the timeout: {error}"
+            );
+            assert!(
+                error.contains("timeout_s"),
+                "the error does not name the knob: {error}"
+            );
+        }
+
+        /// #695: a cancel ends the wait itself. The request runs on a
+        /// thread of its own, and the cancel hook wakes the worker, so
+        /// `generate` returns at once while the server is still thinking.
+        #[test]
+        fn a_cancel_ends_the_wait_and_not_only_the_reply() {
+            let (base_url, _server) = stub_server(Duration::from_secs(6), serde_json::json!({}));
+            let model = model_at(&base_url, 30);
+            let cancel = Cancel::default();
+            let later = {
+                let cancel = cancel.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    cancel.cancel();
+                })
+            };
+            let started = std::time::Instant::now();
+            let answer = model.generate("instructions", "the request", &cancel);
+            let waited = started.elapsed();
+            assert_eq!(
+                answer,
+                Err("cancelled".to_string()),
+                "the cancel did not stop the wait"
+            );
+            assert!(
+                waited < Duration::from_secs(3),
+                "the cancel cost the wait: {waited:?}"
+            );
+            later.join().expect("the canceller");
+        }
 
         /// The settings take the table's values (#692): the table is the
         /// opt-in, and every key it writes reaches the provider.
@@ -1893,7 +2202,9 @@ mod live_bench {
     /// server by default, and any other through the `RECON_BENCH_*`
     /// variables — the remote-provider runs of #698 need a way to point the
     /// bench somewhere other than localhost without editing code.
-    fn bench_model_config() -> crate::config::ModelConfig {
+    /// `pub(super)`: the provider tests run the consolidation against the
+    /// same server (#695).
+    pub(super) fn bench_model_config() -> crate::config::ModelConfig {
         let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         crate::config::ModelConfig {
             protocol: env("RECON_BENCH_PROTOCOL"),

@@ -125,6 +125,21 @@ impl std::error::Error for LoadErrors {}
 /// `filters.toml`, a `[keymap]` recon cannot obey, or a `--set`, `--list`
 /// or `--unlist` naming a set no file defines.
 pub fn start() -> Result<Start> {
+    // `--version` names the active backend too (#695): the model line comes
+    // from the config file, which clap's static `long_version` cannot read,
+    // so the flag is answered here and printed through the print path. A
+    // config file recon cannot read does not stop it — this is the command a
+    // user reaches for when recon refuses their file (#366's shape). `-V`
+    // stays clap's: its one line is the build stamp, and the stamp needs no
+    // config.
+    if std::env::args_os().any(|arg| arg == "--version") {
+        return Ok(Start::Print {
+            stdout: format!("recon {}\n", crate::config::long_version_with_model()),
+            warnings: Vec::new(),
+            failed: false,
+        });
+    }
+
     let mut config = Config::from_args()?;
 
     // Before anything is read, and before the tour below starts: a flag a
