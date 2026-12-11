@@ -39,7 +39,7 @@ fn a_pattern_that_fails_a_mark_is_sent_back_and_never_shown() {
     assert!(sent[1].starts_with(&sent[0]), "{}", sent[1]);
     assert!(
         sent[1].contains(
-            "Pattern: timeout\nIt matches these lines, which it must not match:\nINFO timeout\n"
+            "Pattern: timeout\nIt matches these lines, which it must not match:\n\"INFO timeout\"\n"
         ),
         "{}",
         sent[1]

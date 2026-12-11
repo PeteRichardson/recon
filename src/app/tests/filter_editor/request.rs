@@ -163,7 +163,7 @@ fn the_description_is_never_sent_to_the_model() {
     assert!(!crate::generate::INSTRUCTIONS.contains("SECRET"));
     assert!(text.contains("timeouts"), "no prompt: {text}");
     assert!(
-        text.contains("must not match:\nINFO timeout"),
+        text.contains("must not match:\n\"INFO timeout\""),
         "no mark: {text}"
     );
     assert!(text.contains("Request: only the errors"), "{text}");
@@ -284,7 +284,7 @@ fn a_later_request_has_the_earlier_requests_and_the_pattern() {
         sent[1]
     );
     assert!(
-        sent[1].contains("Earlier requests, oldest first:\nthe timeouts\n"),
+        sent[1].contains("Earlier requests, oldest first:\n\"the timeouts\"\n"),
         "{}",
         sent[1]
     );
