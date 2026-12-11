@@ -1176,17 +1176,36 @@ impl FilterEditor {
         None
     }
 
-    /// Whether `pattern` compiles and gets every mark right (#320).
+    /// Whether `pattern` compiles and gets every mark right (#320), and —
+    /// with no must-match mark — matches at least one line of the file
+    /// (#362). The file is here, so the count is here.
     fn verify(&self, pattern: &str) -> Result<(), Rejection> {
         let examples = self.details().examples;
         let lines = |must_match| marked(&examples, must_match);
+        let must_match = lines(true);
+        let must_not_match = lines(false);
         generate::verify(
             pattern,
             self.engine,
             self.step_limit,
-            &lines(true),
-            &lines(false),
-        )
+            &must_match,
+            &must_not_match,
+        )?;
+        // #362: with no must-match mark, the checks alone pass a pattern
+        // that matches nothing in the file.
+        if must_match.is_empty() {
+            let regex = LineRegex::new(pattern, self.engine).map_err(|error| {
+                let reason = error.reason();
+                let reason = reason.strip_prefix("error:").unwrap_or(&reason).trim();
+                Rejection::Invalid(reason.to_string())
+            })?;
+            let matches_any = (0..self.lines.len())
+                .any(|index| regex.is_match(&self.lines.line(index), self.step_limit));
+            if !matches_any {
+                return Err(Rejection::MatchesNothing);
+            }
+        }
+        Ok(())
     }
 
     /// Up to `SAMPLE_LINES` lines of the file with no mark and some text,

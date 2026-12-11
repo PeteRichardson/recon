@@ -53,6 +53,37 @@ fn a_pattern_that_fails_a_mark_is_sent_back_and_never_shown() {
     assert_eq!(editor.requests, ["the error timeouts"]);
 }
 
+/// #362: with no must-match mark, the checks alone pass a pattern that
+/// matches nothing in the file. The file is here, so the editor counts.
+#[test]
+fn a_pattern_that_matches_no_line_is_sent_back_with_why() {
+    let (mut app, harness) = app_with_replies(
+        "fe_verify_nomatch",
+        true,
+        vec![Ok(candidate("ZZZ-no-such-line")), Ok(candidate("timeout"))],
+    );
+    open_editor(&mut app);
+    ask(&mut app, "the timeouts");
+    answer(&mut app, &harness);
+    assert!(editor(&app).running.is_some(), "the loop stopped");
+    assert_eq!(
+        editor(&app).field.pattern,
+        "",
+        "a zero-match pattern was shown"
+    );
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent[1].contains("matches no line of the file"),
+        "{}",
+        sent[1]
+    );
+    answer(&mut app, &harness);
+    let editor = editor(&app);
+    assert!(editor.running.is_none());
+    assert_eq!(editor.field.pattern, "timeout");
+}
+
 #[test]
 fn a_pattern_that_does_not_compile_is_sent_back_with_the_error() {
     let (mut app, harness) = app_with_replies(
