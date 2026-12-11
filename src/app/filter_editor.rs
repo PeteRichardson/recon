@@ -880,6 +880,12 @@ impl FilterEditor {
     /// scratch set. The refusal names the first such line. Removing a mark
     /// is never refused — the guard must not trap a mark in place.
     fn set_mark(&mut self, mark: Option<Mark>) {
+        // A file with no lines has nothing to mark: without this the mark
+        // lands on line 0, which does not exist, and Enter then refuses
+        // with a check that fails on nothing (#390).
+        if self.total() == 0 {
+            return;
+        }
         let (first, last) = self.range();
         let drawn: Vec<usize> = (first..=last)
             .filter(|&index| self.is_shown(index))
@@ -1003,21 +1009,19 @@ impl FilterEditor {
 
     /// The model's reply (#319): its pattern in the field as a new version,
     /// and its explanation under it. The pattern as it was is kept first,
-    /// so `Ctrl-z` goes back to it — an empty pattern too, as `Ctrl-z`
-    /// must undo what the model did. A pattern that does not compile is not
-    /// a version; it shows its error as a typed one does. The request joins
-    /// the session's requests, and the request line is cleared for the
-    /// next one. A regenerated pattern (#321), with no request, starts the
-    /// session's requests again: it was written from the prompt alone.
-    /// The pattern is generated from `prompt`.
+    /// so `Ctrl-z` goes back to it — an empty pattern, and one that does
+    /// not compile too, which the typing record would have refused: the
+    /// reply replaces the field, so whatever was there must survive as a
+    /// version or it is lost (#390). The request joins the session's
+    /// requests, and the request line is cleared for the next one. A
+    /// regenerated pattern (#321), with no request, starts the session's
+    /// requests again: it was written from the prompt alone. The pattern
+    /// is generated from `prompt`.
     fn take_candidate(&mut self, request: Option<String>, prompt: String, candidate: Candidate) {
-        self.error = pattern_error(&self.field.pattern, self.engine);
-        if self.field.pattern.is_empty() {
-            self.edited_at = None;
-            self.keep_version();
-        } else {
-            self.record();
-        }
+        // keep_version, not record: the typing record refuses a pattern
+        // that does not compile, and the reply is about to replace it.
+        self.edited_at = None;
+        self.keep_version();
         self.field = SearchPrompt::editing(candidate.pattern, super::prompt::PromptKind::default());
         self.recompile();
         self.record();
