@@ -192,21 +192,122 @@ pub trait Model: Send + Sync {
 /// The model this build has, or `None` when it has none.
 #[must_use]
 pub fn system() -> Option<Arc<dyn Model>> {
-    #[cfg(all(
-        feature = "foundation-models",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
+    // The #475 alternative comes first: on a build with both features, the
+    // local LLM over the OpenAI protocol is the model the editor talks to.
+    #[cfg(feature = "openai-models")]
     {
-        foundation::FoundationModel::new().map(|model| Arc::new(model) as Arc<dyn Model>)
+        Some(Arc::new(openai::OpenAiModel))
     }
-    #[cfg(not(all(
-        feature = "foundation-models",
-        target_os = "macos",
-        target_arch = "aarch64"
-    )))]
+    #[cfg(not(feature = "openai-models"))]
     {
-        None
+        #[cfg(all(
+            feature = "foundation-models",
+            target_os = "macos",
+            target_arch = "aarch64"
+        ))]
+        {
+            foundation::FoundationModel::new().map(|model| Arc::new(model) as Arc<dyn Model>)
+        }
+        #[cfg(not(all(
+            feature = "foundation-models",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )))]
+        {
+            None
+        }
+    }
+}
+
+/// The local LLM over the `OpenAI` protocol (#475 alternative, proof of
+/// concept). The configuration is hardcoded on purpose: this is a proof of
+/// concept, and the endpoint is the server on the machine that runs the
+/// benchmark. A real integration would take the URL, the key and the model
+/// from the config, like the editor and clipboard templates.
+#[cfg(feature = "openai-models")]
+mod openai {
+    use super::{Cancel, Candidate, Model, PROMPT_INSTRUCTIONS};
+    use std::sync::OnceLock;
+    use std::time::Duration;
+
+    /// The local server. Hardcoded for the proof of concept.
+    const BASE_URL: &str = "http://localhost:8000/v1";
+
+    /// A 35B model on a busy machine can take minutes; the editor's own
+    /// cancel is the user's stop, this is the floor under a wedged socket.
+    const TIMEOUT: Duration = Duration::from_secs(300);
+
+    fn agent() -> &'static ureq::Agent {
+        static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+        AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(TIMEOUT).build())
+    }
+
+    /// The server's first model, asked once and cached. A hardcoded model id
+    /// goes stale when the server's model changes; the list does not.
+    fn model_id() -> Result<String, String> {
+        static ID: OnceLock<String> = OnceLock::new();
+        if let Some(id) = ID.get() {
+            return Ok(id.clone());
+        }
+        let reply: serde_json::Value = agent()
+            .get(&format!("{BASE_URL}/models"))
+            .call()
+            .map_err(|e| format!("the model list failed: {e}"))?
+            .into_json()
+            .map_err(|e| format!("the model list was not JSON: {e}"))?;
+        let id = reply["data"][0]["id"]
+            .as_str()
+            .ok_or("the server lists no model")?
+            .to_string();
+        Ok(ID.get_or_init(|| id.clone()).clone())
+    }
+
+    /// One chat completion: the instructions as the system message, the
+    /// request text as the user message, and the answer's content back.
+    fn complete(instructions: &str, text: &str) -> Result<String, String> {
+        let body = serde_json::json!({
+            "model": model_id()?,
+            "messages": [
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": text},
+            ],
+        });
+        let reply: serde_json::Value = agent()
+            .post(&format!("{BASE_URL}/chat/completions"))
+            .send_json(&body)
+            .map_err(|e| format!("the request failed: {e}"))?
+            .into_json()
+            .map_err(|e| format!("the answer was not JSON: {e}"))?;
+        let content = reply["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("the answer had no content")?;
+        Ok(content.to_string())
+    }
+
+    /// The local LLM. `available` is always true: a ping per editor open is
+    /// a network call, and a dead server surfaces as the request's error.
+    /// `Cancel` cannot stop a request already running — ureq blocks until
+    /// the answer or the timeout. The editor drops a cancelled reply, so a
+    /// cancel costs the wait, not correctness.
+    pub(super) struct OpenAiModel;
+
+    impl Model for OpenAiModel {
+        fn available(&self) -> bool {
+            true
+        }
+
+        fn generate(
+            &self,
+            instructions: &str,
+            text: &str,
+            _cancel: &Cancel,
+        ) -> Result<Candidate, String> {
+            super::parse_answer(&complete(instructions, text)?)
+        }
+
+        fn consolidate(&self, text: &str, _cancel: &Cancel) -> Result<String, String> {
+            super::parse_prompt(&complete(PROMPT_INSTRUCTIONS, text)?)
+        }
     }
 }
 
@@ -725,6 +826,7 @@ fn section(text: &mut String, heading: &str, lines: &[&str]) {
 
 #[cfg(all(
     feature = "foundation-models",
+    not(feature = "openai-models"),
     target_os = "macos",
     target_arch = "aarch64"
 ))]
