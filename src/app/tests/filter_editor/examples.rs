@@ -113,10 +113,11 @@ fn an_example_not_in_the_file_is_checked_and_reached_by_f() {
     open_selected(&mut app);
     typed(&mut app, " disk");
     assert_eq!(editor(&app).failures, 1, "ERROR in another file fails");
-    assert!(
-        status_line(&mut app).ends_with("1 check fails"),
-        "{}",
-        status_line(&mut app)
+    // #696: the pattern matches only a marked line, so the warning shows
+    // after the failed check.
+    assert_eq!(
+        status_line(&mut app),
+        "1 of 4 lines match · 1 example not in the file · 1 check fails · matches only your 1 marked line (1 of 4)"
     );
 
     key(&mut app, KeyCode::Tab);

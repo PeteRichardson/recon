@@ -364,6 +364,12 @@ pub(super) struct FilterEditor {
     pub(super) marks: BTreeMap<usize, Mark>,
     /// How many marks the pattern fails.
     pub(super) failures: usize,
+    /// How many lines the pattern matches that carry a mark, and how many
+    /// carry none (#696). Worked out when the pattern or the marks change,
+    /// as `failures` is: the status row warns when the marked count is not
+    /// zero and the unmarked count is.
+    matched_marked: usize,
+    matched_unmarked: usize,
     /// Set when the cursor moved and the next render must scroll it into
     /// view. The render knows the page height; a key does not.
     pub(super) reveal: bool,
@@ -505,6 +511,8 @@ impl FilterEditor {
             anchor: None,
             marks: BTreeMap::new(),
             failures: 0,
+            matched_marked: 0,
+            matched_unmarked: 0,
             reveal: false,
             matches_only: false,
             shown: None,
@@ -802,6 +810,20 @@ impl FilterEditor {
             .keys()
             .filter(|&&index| self.check(index).is_some_and(|check| !check.passes))
             .count();
+        let mut marked = 0;
+        let mut unmarked = 0;
+        for (index, &matched) in self.matched.iter().enumerate() {
+            if !matched {
+                continue;
+            }
+            if self.marks.contains_key(&index) {
+                marked += 1;
+            } else {
+                unmarked += 1;
+            }
+        }
+        self.matched_marked = marked;
+        self.matched_unmarked = unmarked;
         self.refresh_shown();
     }
 
@@ -1471,7 +1493,35 @@ impl FilterEditor {
         } else {
             "checks"
         };
-        format!("{count} · {} {noun} {verb}", grouped(self.failures))
+        let mut count = format!("{count} · {} {noun} {verb}", grouped(self.failures));
+        if let Some(warning) = self.marked_only_warning() {
+            count.push_str(" · ");
+            count.push_str(&warning);
+        }
+        count
+    }
+
+    /// What the status row warns when the pattern matches only the marked
+    /// lines (#696): the pattern can pass every check and still match one
+    /// line of the file — the marked line copied as it is. The warning is
+    /// not a refusal: one line can be sufficient evidence, so the pattern
+    /// stays available. `None` when the pattern matches a line without a
+    /// mark, or nothing.
+    fn marked_only_warning(&self) -> Option<String> {
+        if self.matched_marked == 0 || self.matched_unmarked > 0 {
+            return None;
+        }
+        let noun = if self.matched_marked == 1 {
+            "line"
+        } else {
+            "lines"
+        };
+        Some(format!(
+            "matches only your {} marked {noun} ({} of {})",
+            grouped(self.matched_marked),
+            grouped(self.matched_marked),
+            grouped(self.lines.len())
+        ))
     }
 }
 

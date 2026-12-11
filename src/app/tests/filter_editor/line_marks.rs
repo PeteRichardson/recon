@@ -302,3 +302,33 @@ fn on_the_lines_the_arrows_move_the_cursor() {
     assert_eq!(editor.cursor, page + 2);
     assert_eq!(editor.top, 3, "the screen did not follow the cursor");
 }
+
+/// #696: a pattern that matches only the marked lines is shown with a
+/// warning, not refused. One line can be sufficient evidence, so the
+/// pattern stays available.
+#[test]
+fn a_pattern_that_matches_only_the_marked_lines_warns() {
+    let mut app = app_over_file("warn_marked_only", BODY);
+    open_editor(&mut app);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Char('+'));
+    key(&mut app, KeyCode::BackTab);
+    typed(&mut app, "ERROR timeout");
+    assert_eq!(
+        status_line(&mut app),
+        "1 of 4 lines match · 0 checks fail · matches only your 1 marked line (1 of 4)"
+    );
+}
+
+/// #696: a pattern that also matches a line without a mark is a pattern
+/// that found something new; it shows no warning.
+#[test]
+fn a_pattern_that_matches_an_unmarked_line_does_not_warn() {
+    let mut app = app_over_file("warn_unmarked", BODY);
+    open_editor(&mut app);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Char('+'));
+    key(&mut app, KeyCode::BackTab);
+    typed(&mut app, "timeout");
+    assert_eq!(status_line(&mut app), "2 of 4 lines match · 0 checks fail");
+}
