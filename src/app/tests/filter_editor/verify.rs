@@ -190,3 +190,23 @@ fn the_help_says_the_number_of_tries() {
         .expect("a help row for the request line");
     assert!(action.contains(&format!("{ATTEMPTS} tries")), "{action}");
 }
+
+/// #696, case D: the model gives the marked line back copied as it is.
+/// It passes every check and is shown, not refused — but the status row
+/// warns that it matches only the marked line, so a pattern that found
+/// nothing new is not shown as a silent success.
+#[test]
+fn a_generated_pattern_that_matches_only_its_mark_warns() {
+    let (mut app, harness) =
+        app_with_model("fe_warn_generated", true, Ok(candidate("ERROR timeout")));
+    open_with_marks(&mut app);
+    ask(&mut app, "the error timeouts");
+    answer(&mut app, &harness);
+    let editor = editor(&app);
+    assert!(editor.running.is_none());
+    assert_eq!(editor.field.pattern, "ERROR timeout");
+    assert_eq!(
+        status_line(&mut app),
+        "1 of 4 lines match · 0 checks fail · matches only your 1 marked line (1 of 4)"
+    );
+}
