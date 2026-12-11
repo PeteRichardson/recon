@@ -1672,32 +1672,48 @@ mod tests {
     }
 }
 
-/// Scratch experiment for #475, run by hand with the real on-device model:
+/// The #475 benchmark, run by hand against a real server: every case goes
+/// through the `Model` trait, so it runs any backend the build has.
 ///
 /// ```console
-/// cargo test --features foundation-models --lib generate::live_bench -- --ignored --nocapture
+/// cargo test --features llm-providers --lib generate::live_bench -- --ignored --nocapture
 /// ```
 ///
-/// It reads logs from a fixed volume, so it stays `#[ignore]`d and out of
-/// every suite. The verdict rules were set before the run: PASS-USEFUL when
-/// the pattern passes the checks and matches between the expected count and
-/// three times it; PASS-WEAK when it passes but the count is outside that
-/// band; FAIL when no pattern passes in three tries.
+/// It reads logs from a fixed volume and talks to a server, so it stays
+/// `#[ignore]`d and out of every suite. The verdict rules were set before
+/// the run: PASS-USEFUL when the pattern passes the checks and matches
+/// between the expected count and three times it; PASS-WEAK when it passes
+/// but the count is outside that band; FAIL when no pattern passes in three
+/// tries.
 ///
-/// `bench_475` runs the first four cases (the report that started the issue
-/// plus A-D) under the default conditions. `bench_wide_475` runs the whole
-/// set under three conditions: the baseline, phrase marks on, and an
-/// explicit temperature of 1.0 under a fm-rs model of its own.
+/// The server is the one `bench_model_config` names — a local server by
+/// default, and any other through the `RECON_BENCH_*` variables it reads.
+///
+/// - `bench_stability_475` (#698) runs the seven cases `REPEATS` times
+///   against that server and summarises per case: the stability number,
+///   repeated runs rather than one.
+/// - `bench_475` runs the first four cases (the report that started the
+///   issue plus A-D) under the default conditions.
+/// - `bench_oracle_475` checks the patterns a strong model should write,
+///   with no model at all: it shows whether the cases are winnable from
+///   the information the model gets.
+/// - `bench_wide_475` (Gen 1, `foundation-models` builds only) ran the
+///   whole set under three conditions — the baseline, phrase marks on, and
+///   an explicit temperature of 1.0 — the measurements that decided Gen 2.
 #[cfg(all(
     test,
-    feature = "foundation-models",
-    target_os = "macos",
-    target_arch = "aarch64"
+    any(
+        feature = "llm-providers",
+        all(
+            feature = "foundation-models",
+            target_os = "macos",
+            target_arch = "aarch64"
+        )
+    )
 ))]
 mod live_bench {
     use super::*;
     use crate::filter::DEFAULT_STEP_LIMIT;
-    use fm_rs::{GenerationOptions, Session, SystemLanguageModel};
 
     struct BenchCase {
         name: &'static str,
@@ -1709,60 +1725,6 @@ mod live_bench {
         /// Phrase marks for the phrases condition: the selected text, and
         /// the marked line it comes from.
         phrases: Vec<(&'static str, usize)>,
-    }
-
-    /// The model with one knob set: fm-rs under explicit generation
-    /// options, where `system()` uses the framework defaults.
-    struct TempModel {
-        model: SystemLanguageModel,
-        options: GenerationOptions,
-    }
-
-    impl TempModel {
-        fn new(temperature: f64) -> Option<Self> {
-            let model = SystemLanguageModel::new().ok()?;
-            let options = GenerationOptions::builder()
-                .temperature(temperature)
-                .build();
-            Some(Self { model, options })
-        }
-
-        fn respond(
-            &self,
-            instructions: &str,
-            text: &str,
-            cancel: &Cancel,
-        ) -> Result<String, String> {
-            let session =
-                Session::with_instructions(&self.model, instructions).map_err(|e| e.to_string())?;
-            let handle = session.cancellation_handle();
-            if !cancel.on_cancel(move || handle.cancel()) {
-                return Err("cancelled".to_string());
-            }
-            let answer = session
-                .respond(text, &self.options)
-                .map_err(|e| e.to_string())?;
-            Ok(answer.content().to_string())
-        }
-    }
-
-    impl Model for TempModel {
-        fn available(&self) -> bool {
-            self.model.is_available()
-        }
-
-        fn generate(
-            &self,
-            instructions: &str,
-            text: &str,
-            cancel: &Cancel,
-        ) -> Result<Candidate, String> {
-            super::parse_answer(&self.respond(instructions, text, cancel)?)
-        }
-
-        fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
-            super::parse_prompt(&self.respond(super::PROMPT_INSTRUCTIONS, text, cancel)?)
-        }
     }
 
     fn case_set() -> Vec<BenchCase> {
@@ -1927,20 +1889,71 @@ mod live_bench {
         "FAIL (no pattern passed in 3 tries)".to_string()
     }
 
-    /// The `[model]` table the proof of concept's hardcoded constants
-    /// became (#692): the server the benchmark runs against.
+    /// The `[model]` table the benchmark runs against (#692): a local
+    /// server by default, and any other through the `RECON_BENCH_*`
+    /// variables — the remote-provider runs of #698 need a way to point the
+    /// bench somewhere other than localhost without editing code.
     fn bench_model_config() -> crate::config::ModelConfig {
+        let env = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
         crate::config::ModelConfig {
-            protocol: None,
-            base_url: "http://localhost:8000/v1".to_string(),
-            model: None,
+            protocol: env("RECON_BENCH_PROTOCOL"),
+            base_url: env("RECON_BENCH_BASE_URL")
+                .unwrap_or_else(|| "http://localhost:8000/v1".to_string()),
+            model: env("RECON_BENCH_MODEL"),
             timeout_s: None,
-            api_key_env: None,
+            api_key_env: env("RECON_BENCH_API_KEY_ENV"),
         }
     }
 
+    /// How many times `bench_stability_475` runs the case set (#698):
+    /// repeatedly, not once — a single run of a noisy model proves nothing.
+    const REPEATS: usize = 3;
+
+    /// #698: the seven cases, `REPEATS` times against the server
+    /// `bench_model_config` names, and a per-case summary of the runs. The
+    /// stability number the acceptance criteria ask for: a case is stable
+    /// when every run passes usefully.
     #[test]
-    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
+    #[ignore = "live bench for #475: reads logs from a fixed volume and asks a server"]
+    fn bench_stability_475() {
+        let model = system(Some(&bench_model_config())).expect("a model on this build");
+        assert!(model.available(), "the model says it is not available");
+        let config = bench_model_config();
+        println!("\n======== stability bench: {} ========\n", config.base_url);
+        let mut results: Vec<(&'static str, Vec<String>)> = case_set()
+            .iter()
+            .map(|case| (case.name, Vec::new()))
+            .collect();
+        for repeat in 1..=REPEATS {
+            for (index, case) in case_set().into_iter().enumerate() {
+                let verdict = run_case(&model, &case, false);
+                println!("[run {repeat}][{}] {}", case.name, verdict);
+                results[index].1.push(verdict);
+            }
+        }
+        println!("\n======== summary: {REPEATS} runs ========");
+        for (name, verdicts) in &results {
+            let mark = |verdict: &str| {
+                if verdict.starts_with("PASS-USEFUL") {
+                    'U'
+                } else if verdict.starts_with("PASS-WEAK") {
+                    'W'
+                } else {
+                    'F'
+                }
+            };
+            let marks: Vec<char> = verdicts.iter().map(|v| mark(v)).collect();
+            println!(
+                "[{name}] {} of {REPEATS} useful  [{}]",
+                marks.iter().filter(|&&m| m == 'U').count(),
+                marks.iter().collect::<String>()
+            );
+        }
+        println!("====================================\n");
+    }
+
+    #[test]
+    #[ignore = "live bench for #475: reads logs from a fixed volume and asks a server"]
     fn bench_475() {
         let model = system(Some(&bench_model_config())).expect("a model on this build");
         assert!(model.available(), "the model says it is not available");
@@ -1984,7 +1997,7 @@ mod live_bench {
     }
 
     #[test]
-    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
+    #[ignore = "live bench for #475: reads logs from a fixed volume"]
     fn bench_oracle_475() {
         let oracle = [
             ("A", "Unrecognized argument"),
@@ -2004,56 +2017,128 @@ mod live_bench {
         println!("===========================================\n");
     }
 
-    #[test]
-    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
-    fn bench_wide_475() {
-        let base = system(Some(&bench_model_config())).expect("a model on this build");
-        assert!(base.available(), "the model says it is not available");
-        let temp: Arc<dyn Model> = Arc::new(TempModel::new(1.0).expect("a model"));
+    /// Gen 1's wide bench, kept for its measurements: the three conditions
+    /// that decided Gen 2 (design §1). The temperature condition needs an
+    /// fm-rs model of its own, so the whole bench stays a `foundation-models`
+    /// experiment on Apple silicon.
+    #[cfg(all(
+        feature = "foundation-models",
+        target_os = "macos",
+        target_arch = "aarch64"
+    ))]
+    mod gen1 {
+        use super::*;
+        use fm_rs::{GenerationOptions, Session, SystemLanguageModel};
 
-        let mut results: Vec<(&'static str, &'static str, String)> = Vec::new();
-        for (condition, model, use_phrases, all) in [
-            ("baseline", &base, false, true),
-            ("phrases", &base, true, true),
-            ("temp1.0", &temp, false, false),
-        ] {
-            for case in case_set() {
-                if !all && !matches!(case.name, "A" | "C" | "D" | "F") {
-                    continue;
+        /// The model with one knob set: fm-rs under explicit generation
+        /// options, where `system()` uses the framework defaults.
+        struct TempModel {
+            model: SystemLanguageModel,
+            options: GenerationOptions,
+        }
+
+        impl TempModel {
+            fn new(temperature: f64) -> Option<Self> {
+                let model = SystemLanguageModel::new().ok()?;
+                let options = GenerationOptions::builder()
+                    .temperature(temperature)
+                    .build();
+                Some(Self { model, options })
+            }
+
+            fn respond(
+                &self,
+                instructions: &str,
+                text: &str,
+                cancel: &Cancel,
+            ) -> Result<String, String> {
+                let session = Session::with_instructions(&self.model, instructions)
+                    .map_err(|e| e.to_string())?;
+                let handle = session.cancellation_handle();
+                if !cancel.on_cancel(move || handle.cancel()) {
+                    return Err("cancelled".to_string());
                 }
-                let verdict = run_case(model, &case, use_phrases);
-                println!("[{condition}][{}] {}", case.name, verdict);
-                results.push((case.name, condition, verdict));
+                let answer = session
+                    .respond(text, &self.options)
+                    .map_err(|e| e.to_string())?;
+                Ok(answer.content().to_string())
             }
         }
 
-        println!("\n================ summary ================");
-        for condition in ["baseline", "phrases", "temp1.0"] {
-            let rows: Vec<&(&'static str, &'static str, String)> =
-                results.iter().filter(|r| r.1 == condition).collect();
-            let mark = |verdict: &str| {
-                if verdict.starts_with("PASS-USEFUL") {
-                    "U"
-                } else if verdict.starts_with("PASS-WEAK") {
-                    "W"
-                } else {
-                    "F"
-                }
-            };
-            let useful = rows.iter().filter(|r| mark(&r.2) == "U").count();
-            let weak = rows.iter().filter(|r| mark(&r.2) == "W").count();
-            let names: Vec<String> = rows
-                .iter()
-                .map(|r| format!("{}:{}", r.0, mark(&r.2)))
-                .collect();
-            println!(
-                "{condition}: {} useful, {weak} weak, {} failed, of {} [{}]",
-                useful,
-                rows.len() - useful - weak,
-                rows.len(),
-                names.join(" ")
-            );
+        impl Model for TempModel {
+            fn available(&self) -> bool {
+                self.model.is_available()
+            }
+
+            fn generate(
+                &self,
+                instructions: &str,
+                text: &str,
+                cancel: &Cancel,
+            ) -> Result<Candidate, String> {
+                super::super::parse_answer(&self.respond(instructions, text, cancel)?)
+            }
+
+            fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
+                super::super::parse_prompt(&self.respond(
+                    super::super::PROMPT_INSTRUCTIONS,
+                    text,
+                    cancel,
+                )?)
+            }
         }
-        println!("=========================================\n");
+
+        #[test]
+        #[ignore = "live bench for #475: reads logs from a fixed volume"]
+        fn bench_wide_475() {
+            let base = system(Some(&bench_model_config())).expect("a model on this build");
+            assert!(base.available(), "the model says it is not available");
+            let temp: Arc<dyn Model> = Arc::new(TempModel::new(1.0).expect("a model"));
+
+            let mut results: Vec<(&'static str, &'static str, String)> = Vec::new();
+            for (condition, model, use_phrases, all) in [
+                ("baseline", &base, false, true),
+                ("phrases", &base, true, true),
+                ("temp1.0", &temp, false, false),
+            ] {
+                for case in case_set() {
+                    if !all && !matches!(case.name, "A" | "C" | "D" | "F") {
+                        continue;
+                    }
+                    let verdict = run_case(model, &case, use_phrases);
+                    println!("[{condition}][{}] {}", case.name, verdict);
+                    results.push((case.name, condition, verdict));
+                }
+            }
+
+            println!("\n================ summary ================");
+            for condition in ["baseline", "phrases", "temp1.0"] {
+                let rows: Vec<&(&'static str, &'static str, String)> =
+                    results.iter().filter(|r| r.1 == condition).collect();
+                let mark = |verdict: &str| {
+                    if verdict.starts_with("PASS-USEFUL") {
+                        "U"
+                    } else if verdict.starts_with("PASS-WEAK") {
+                        "W"
+                    } else {
+                        "F"
+                    }
+                };
+                let useful = rows.iter().filter(|r| mark(&r.2) == "U").count();
+                let weak = rows.iter().filter(|r| mark(&r.2) == "W").count();
+                let names: Vec<String> = rows
+                    .iter()
+                    .map(|r| format!("{}:{}", r.0, mark(&r.2)))
+                    .collect();
+                println!(
+                    "{condition}: {} useful, {weak} weak, {} failed, of {} [{}]",
+                    useful,
+                    rows.len() - useful - weak,
+                    rows.len(),
+                    names.join(" ")
+                );
+            }
+            println!("=========================================\n");
+        }
     }
 }
