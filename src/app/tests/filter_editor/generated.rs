@@ -323,8 +323,8 @@ fn ctrl_r_regenerates_the_pattern_through_the_verify_loop() {
     let sent = harness.sent();
     assert_eq!(sent.len(), 2);
     assert!(sent[0].contains("What the lines to match look like: error lines"));
-    assert!(sent[0].contains("Lines the pattern must match:\nERROR disk\n"));
-    assert!(sent[0].contains("Lines the pattern must not match:\nINFO timeout\n"));
+    assert!(sent[0].contains("Lines the pattern must match:\n\"ERROR disk\"\n"));
+    assert!(sent[0].contains("Lines the pattern must not match:\n\"INFO timeout\"\n"));
     assert!(!sent[0].contains("Current pattern"), "{}", sent[0]);
     assert!(sent[0].contains(crate::generate::REGENERATE));
     assert!(sent[1].contains("Pattern: timeout|disk"), "{}", sent[1]);

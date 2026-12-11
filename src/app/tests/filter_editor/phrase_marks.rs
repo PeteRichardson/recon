@@ -87,7 +87,7 @@ fn a_phrase_mark_goes_to_the_model_and_is_not_a_check() {
     take_reply(&mut app);
     let sent = harness.sent();
     assert!(
-        sent[0].contains("\"timeout\" in the line: ERROR timeout"),
+        sent[0].contains("\"timeout\" in the line: \"ERROR timeout\""),
         "{}",
         sent[0]
     );
@@ -97,7 +97,7 @@ fn a_phrase_mark_goes_to_the_model_and_is_not_a_check() {
     harness.answer();
     take_prompt(&mut app);
     assert!(
-        harness.sent()[1].contains("\"timeout\" in the line: ERROR timeout"),
+        harness.sent()[1].contains("\"timeout\" in the line: \"ERROR timeout\""),
         "the consolidation has the phrase marks too"
     );
     // Esc: the model's prompt would make it generated, which needs marks.

@@ -45,7 +45,7 @@ fn enter_after_a_request_shows_the_models_prompt_to_edit_before_the_save() {
         "{text}"
     );
     assert!(
-        text.contains("The steps, oldest first:\nthe timeouts\n"),
+        text.contains("The steps, oldest first:\n\"the timeouts\"\n"),
         "{text}"
     );
     assert!(
