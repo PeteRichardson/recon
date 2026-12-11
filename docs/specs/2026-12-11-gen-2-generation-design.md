@@ -148,9 +148,13 @@ Known gaps, each small, all on the branch's comments or in #475:
   marked line copied as it is, matching 1 of 3,337 lines) passed Gen 1's
   checks silently. The blunt guard in `verify` is refused by the existing
   test suite — a pattern equal to a marked line is sometimes right. The
-  guard belongs in the editor, where the file is visible: a generated
-  pattern that matches only the marked lines, on a file with similar
-  lines, is worth a refusal or a warning. Design decision, not a patch.
+  guard belongs in the editor, where the file is visible. **Decided
+  (#696): warn, do not refuse.** A generated pattern that matches only
+  the marked lines is shown with a warning — for example `matches only
+  your 1 marked line (1 of 3,337)` — and the user accepts or rejects it.
+  One line can be sufficient evidence, so the pattern stays available.
+  Out of scope: a verbatim copy carrying a timestamp or PID, which
+  matches nothing in a different log.
 - **Privacy.** A remote endpoint means the file's lines leave the machine —
   these logs carry IPs, hostnames, robot IDs. Gen 1's contract was "nothing
   leaves". Gen 2 is opt-in per configuration, and the docs must say so in
