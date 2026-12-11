@@ -142,8 +142,9 @@ mod tests {
     fn a_symlinked_directory_is_left_alone() {
         use std::fs;
 
-        let root = Path::new("target/test-paths/symlink_left_alone");
-        let _ = fs::remove_dir_all(root);
+        // Claimed through the one registry (#343): the root is the fixture
+        // root, and the name cannot race another module's fixture.
+        let root = crate::fixtures::fixture_dir("symlink_left_alone");
         fs::create_dir_all(root.join("real")).expect("create fixture");
         let link = root.join("link");
         std::os::unix::fs::symlink("real", &link).expect("create symlink");
@@ -170,8 +171,8 @@ mod tests {
     fn a_parent_after_a_symlink_collapses_lexically() {
         use std::fs;
 
-        let root = Path::new("target/test-paths/parent_after_symlink");
-        let _ = fs::remove_dir_all(root);
+        // Claimed through the one registry (#343), as above.
+        let root = crate::fixtures::fixture_dir("parent_after_symlink");
         fs::create_dir_all(root.join("elsewhere/deep")).expect("create fixture");
         fs::create_dir_all(root.join("here")).expect("create fixture");
         let link = root.join("here/link");

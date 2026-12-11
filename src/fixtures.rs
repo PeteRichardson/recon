@@ -77,10 +77,19 @@ fn is_claimed(name: &str) -> bool {
 /// A fresh, empty `target/test-fixtures/<name>/`, claimed for this test and
 /// recreated. The caller populates it.
 pub(crate) fn fixture_dir(name: &str) -> PathBuf {
+    fixture_dir_under(Path::new(ROOT), name)
+}
+
+/// A fresh, empty `<root>/<name>/`, claimed like `fixture_dir` — for the
+/// tests whose fixture must live under a root the test chooses: a custom
+/// parent, the system temp directory (#343). The claim stays one global
+/// registry, so the same name under two roots is refused as well: stricter
+/// than the filesystem, never looser.
+pub(crate) fn fixture_dir_under(root: &Path, name: &str) -> PathBuf {
     claim(name);
-    let dir = Path::new(ROOT).join(name);
+    let dir = root.join(name);
     fs::remove_dir_all(&dir).ok();
-    fs::create_dir_all(&dir).expect("create fixture dir");
+    fs::create_dir_all(&dir).expect("create fixture dir under root");
     dir
 }
 
@@ -171,5 +180,22 @@ mod tests {
             "the old contents survived"
         );
         assert_eq!(fixture_path("zz_recreate_probe"), dir);
+    }
+
+    /// The custom-root form is the same guard: a name under a different root
+    /// is still the one name (#343).
+    #[test]
+    #[should_panic(expected = "already in use")]
+    fn a_case_differing_name_under_a_custom_root_is_a_collision() {
+        fixture_dir_under(Path::new("target/test-fixtures"), "zz_under_case");
+        fixture_dir_under(Path::new("target/test-fixtures"), "ZZ_UNDER_CASE");
+    }
+
+    #[test]
+    fn a_fixture_under_a_custom_root_is_created_there() {
+        let root = Path::new("target/test-fixtures/custom-root");
+        let dir = fixture_dir_under(root, "zz_under_probe");
+        assert_eq!(dir, root.join("zz_under_probe"));
+        assert!(dir.is_dir(), "the fixture directory was not created");
     }
 }

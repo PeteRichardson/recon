@@ -2203,24 +2203,6 @@ mod tests {
     use super::*;
     use crate::keymap::Keymap;
     use crate::keymap::config::{KeymapConfig, build};
-    use std::fs;
-    use std::sync::Mutex;
-
-    /// Every fixture name claimed so far in this process, so two tests cannot
-    /// race to write one path. Same guard, and same reasoning, as
-    /// `fileview.rs`'s `FIXTURE_NAMES`.
-    static CONFIG_FIXTURE_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    fn claim_fixture_name(name: &str) {
-        let mut names = CONFIG_FIXTURE_NAMES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(
-            !names.iter().any(|used| used == name),
-            "config fixture name {name:?} is already in use by another test — pick a unique name"
-        );
-        names.push(name.to_string());
-    }
 
     /// Parse `args` as the command line, with every `env =` switched off.
     ///
@@ -2376,15 +2358,22 @@ mod tests {
         assert!(parse_clean(["recon", "--files-from", "-", "a.log"]).is_err());
     }
 
-    /// Write a config fixture under `target/` so tests never depend on the
-    /// developer's real `~/.config/recon/config.toml`.
+    /// Write a config fixture under the one fixture root, so tests never
+    /// depend on the developer's real `~/.config/recon/config.toml` and every
+    /// name is claimed case-insensitively (#343).
     fn fixture(name: &str, contents: &str) -> PathBuf {
-        claim_fixture_name(name);
-        let dir = Path::new("target/test-config");
-        fs::create_dir_all(dir).expect("create config fixture dir");
-        let path = dir.join(name);
-        fs::write(&path, contents).expect("write config fixture");
-        path
+        crate::fixtures::fixture_file(name, contents.as_bytes())
+    }
+
+    /// A name differing from a claimed one only in case is a collision, not
+    /// a second name: macOS treats `zz_case_probe_config` and
+    /// `ZZ_CASE_PROBE_CONFIG` as one path. The guard must say so (#343, the
+    /// #69 flake's shape).
+    #[test]
+    #[should_panic(expected = "already in use")]
+    fn a_case_differing_config_fixture_name_is_a_collision() {
+        fixture("zz_case_probe_config", "a = 1\n");
+        fixture("ZZ_CASE_PROBE_CONFIG", "b = 2\n");
     }
 
     // ---- what `--help` shows a user ------------------------------------
@@ -2656,9 +2645,13 @@ mod tests {
     /// must not be an error, or recon would refuse to start out of the box.
     #[test]
     fn missing_file_is_not_an_error() {
-        let path = Path::new("target/test-config/definitely-not-here.toml");
+        // A claimed directory, so the path lives under the fixture root and
+        // no other test can create the file behind this one's back; the file
+        // itself is never created — that is what the test is about.
+        let dir = crate::fixtures::fixture_dir("missing-config-parent");
+        let path = dir.join("definitely-not-here.toml");
         assert_eq!(
-            load_from(path).expect("missing file is fine"),
+            load_from(&path).expect("missing file is fine"),
             FileConfig::default()
         );
     }
@@ -2725,9 +2718,10 @@ mod tests {
     /// one means "fix your TOML", the other means "fix your filesystem".
     #[test]
     fn unreadable_file_is_a_read_error_naming_the_file() {
-        let dir = Path::new("target/test-config/a-directory.toml");
-        fs::create_dir_all(dir).expect("create directory fixture");
-        let err = load_from(dir).expect_err("a directory is not readable as a file");
+        // A directory named like a config file, claimed like every other
+        // fixture (#343).
+        let dir = crate::fixtures::fixture_dir("a-directory.toml");
+        let err = load_from(&dir).expect_err("a directory is not readable as a file");
         assert!(
             matches!(err, ConfigError::Read { .. }),
             "expected a read error, got {err:?}"
