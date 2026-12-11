@@ -1570,11 +1570,21 @@ impl FilterEditor {
     fn consolidate(&mut self, model: Arc<dyn generate::Model>) {
         let text = self.consolidate_text();
         self.running = None;
-        self.consolidation = Some(Consolidation {
-            earlier: self.prompt.pattern.clone(),
-            running: Some(Running::consolidate(model, text)),
-            started: Instant::now(),
-        });
+        match Running::consolidate(model, text) {
+            Ok(running) => {
+                self.consolidation = Some(Consolidation {
+                    earlier: self.prompt.pattern.clone(),
+                    running: Some(running),
+                    started: Instant::now(),
+                });
+            }
+            // The step never started; the error says why (#387).
+            Err(error) => {
+                self.consolidation = None;
+                self.error = Some(error);
+                return;
+            }
+        }
         self.waited = 0;
         self.error = None;
         self.anchor = None;
@@ -1610,18 +1620,28 @@ impl FilterEditor {
     /// Send `text` to `model` on a worker thread for `request`, or for
     /// `Ctrl-r` with `None`, in place of a request still running.
     fn ask(&mut self, model: Arc<dyn generate::Model>, request: Option<String>, text: String) {
-        self.running = Some(Asking {
-            running: Running::start(model, self.engine, text.clone()),
-            request,
-            prompt: self.prompt.pattern.trim().to_string(),
-            text,
-            attempt: 1,
-            rejected: Vec::new(),
-            started: Instant::now(),
-        });
-        self.waited = 0;
-        self.explanation = None;
-        self.error = pattern_error(&self.field.pattern, self.engine);
+        match Running::start(model, self.engine, text.clone()) {
+            Ok(running) => {
+                self.running = Some(Asking {
+                    running,
+                    request,
+                    prompt: self.prompt.pattern.trim().to_string(),
+                    text,
+                    attempt: 1,
+                    rejected: Vec::new(),
+                    started: Instant::now(),
+                });
+                self.waited = 0;
+                self.explanation = None;
+                self.error = pattern_error(&self.field.pattern, self.engine);
+            }
+            // A refused thread replaces nothing: the request that was
+            // running is dropped with it, and the error says why (#387).
+            Err(error) => {
+                self.running = None;
+                self.error = Some(error);
+            }
+        }
     }
 }
 
@@ -2147,8 +2167,18 @@ impl App<'_> {
             Some(model) if asking.attempt < ATTEMPTS => {
                 asking.attempt += 1;
                 let text = generate::retry_text(&asking.text, &asking.rejected);
-                asking.running = Running::start(model, editor.engine, text);
-                editor.running = Some(asking);
+                match Running::start(model, editor.engine, text) {
+                    Ok(running) => {
+                        asking.running = running;
+                        editor.running = Some(asking);
+                    }
+                    // The retry cannot start: the loop ends with the
+                    // reason, not a panic (#387).
+                    Err(error) => {
+                        editor.running = None;
+                        editor.error = Some(error);
+                    }
+                }
             }
             _ => {
                 let pattern = asking.rejected.last().map_or("", |(pattern, _)| pattern);

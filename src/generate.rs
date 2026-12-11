@@ -25,8 +25,10 @@
 //! lines the user selected with the mouse, go to the model as hints in each
 //! text; they are never a check.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use crate::filter::{Engine, LineRegex};
 
@@ -213,6 +215,24 @@ struct CancelState {
     cancelled: bool,
     /// What stops the model, once the model has a way to be stopped.
     hook: Option<Box<dyn FnOnce() + Send>>,
+    /// The worker's `ask` has returned, whatever the answer was (#387).
+    worker_done: Arc<AtomicBool>,
+}
+
+/// How long a cancelled worker may still take before the log says so
+/// (#387): a cancel that stops the model returns quickly, so minutes of
+/// silence after one is a wedged request, and a warning is the only honest
+/// report — a thread cannot be killed.
+const WEDGED_WARN_AFTER: Duration = Duration::from_secs(30);
+
+/// Wait `after`, and run `warn` while the worker is still alive. The wait
+/// and the check are the whole mechanism; production's `warn` logs, a test
+/// watches (#387).
+fn warn_if_wedged(done: &AtomicBool, after: Duration, warn: impl FnOnce()) {
+    std::thread::sleep(after);
+    if !done.load(Ordering::Relaxed) {
+        warn();
+    }
 }
 
 impl std::fmt::Debug for Cancel {
@@ -222,16 +242,44 @@ impl std::fmt::Debug for Cancel {
 }
 
 impl Cancel {
-    /// Stop the request: run the hook, if the model gave one.
+    /// Stop the request: run the hook, if the model gave one. A cancel that
+    /// does not stop the worker is a wedged request: a watchdog warns in
+    /// the log while it is still alive (#387). A worker that has already
+    /// returned needs neither the hook nor the watchdog.
     pub fn cancel(&self) {
-        let hook = {
+        let (hook, done) = {
             let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             state.cancelled = true;
-            state.hook.take()
+            let hook = state.hook.take();
+            (hook, state.worker_done.clone())
         };
+        if done.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(hook) = hook {
             hook();
         }
+        // The watchdog thread itself may be refused; a warning about a
+        // warning is noise, so the refusal goes unstated.
+        let _ = std::thread::Builder::new()
+            .name("recon-wedge-watch".to_string())
+            .spawn(move || {
+                warn_if_wedged(&done, WEDGED_WARN_AFTER, || {
+                    log::warn!(
+                        "a cancelled request's worker is still alive after {} s; the model may be wedged",
+                        WEDGED_WARN_AFTER.as_secs()
+                    );
+                });
+            });
+    }
+
+    /// The worker's `ask` has returned, whatever the answer was (#387).
+    fn worker_finished(&self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .worker_done
+            .store(true, Ordering::Relaxed);
     }
 
     /// Run `hook` when the request is cancelled. `false`, and `hook` is not
@@ -266,7 +314,12 @@ pub(crate) struct Running<T = Candidate> {
 
 impl Running {
     /// Send `text` to `model` on a new thread, for a pattern in `engine`.
-    pub(crate) fn start(model: Arc<dyn Model>, engine: Engine, text: String) -> Self {
+    /// An `Err` is a thread the OS refused (#387); the editor shows it.
+    pub(crate) fn start(
+        model: Arc<dyn Model>,
+        engine: Engine,
+        text: String,
+    ) -> Result<Self, String> {
         Running::spawn(model, move |model, cancel| {
             model.generate(instructions(engine), &text, cancel)
         })
@@ -275,7 +328,7 @@ impl Running {
 
 impl Running<String> {
     /// Send `text` to `model` on a new thread, for one prompt (#322).
-    pub(crate) fn consolidate(model: Arc<dyn Model>, text: String) -> Self {
+    pub(crate) fn consolidate(model: Arc<dyn Model>, text: String) -> Result<Self, String> {
         Running::spawn(model, move |model, cancel| model.consolidate(&text, cancel))
     }
 }
@@ -284,16 +337,33 @@ impl<T: Send + 'static> Running<T> {
     fn spawn(
         model: Arc<dyn Model>,
         ask: impl FnOnce(&dyn Model, &Cancel) -> Result<T, String> + Send + 'static,
-    ) -> Self {
+    ) -> Result<Self, String> {
+        Running::spawn_with(model, ask, |worker| {
+            std::thread::Builder::new()
+                .name("recon-generate".to_string())
+                .spawn(worker)
+                .map(|_handle| ())
+        })
+    }
+
+    /// `spawn`, with the thread creation itself injected: a test refuses a
+    /// thread, which no portable test can ask of the OS (#387).
+    fn spawn_with(
+        model: Arc<dyn Model>,
+        ask: impl FnOnce(&dyn Model, &Cancel) -> Result<T, String> + Send + 'static,
+        thread: impl FnOnce(Box<dyn FnOnce() + Send + 'static>) -> std::io::Result<()>,
+    ) -> Result<Self, String> {
         let (tx, reply) = mpsc::channel();
         let cancel = Cancel::default();
         let theirs = cancel.clone();
-        std::thread::spawn(move || {
+        thread(Box::new(move || {
             let result = ask(model.as_ref(), &theirs);
+            theirs.worker_finished();
             // The editor dropped its end if the request was cancelled.
             model.replied(tx.send(result).is_ok());
-        });
-        Self { reply, cancel }
+        }))
+        .map_err(|err| format!("cannot start the request thread: {err}"))?;
+        Ok(Self { reply, cancel })
     }
 
     /// The reply, once it is here. Never blocks.
@@ -1027,5 +1097,82 @@ mod tests {
         cancel.cancel();
         assert!(rx.try_recv().is_ok());
         assert!(cancel.is_cancelled());
+    }
+
+    /// A model whose methods are never called: the refused-thread test
+    /// fails before any worker exists (#387).
+    struct NeverModel;
+
+    impl Model for NeverModel {
+        fn available(&self) -> bool {
+            true
+        }
+
+        fn generate(&self, _: &str, _: &str, _: &Cancel) -> Result<Candidate, String> {
+            unreachable!("no worker runs")
+        }
+
+        fn consolidate(&self, _: &str, _: &Cancel) -> Result<String, String> {
+            unreachable!("no worker runs")
+        }
+    }
+
+    /// #387: `std::thread::spawn` panics when the OS refuses a thread, and
+    /// the panic takes the TUI down with it. A refusal is now an `Err` the
+    /// editor shows.
+    #[test]
+    fn a_refused_thread_is_an_error_not_a_panic() {
+        let result = Running::<Candidate>::spawn_with(
+            Arc::new(NeverModel),
+            |_model, _cancel| {
+                Ok(Candidate {
+                    pattern: "x".to_string(),
+                    explanation: String::new(),
+                })
+            },
+            |_| Err(std::io::Error::other("simulated refusal")),
+        );
+        match result {
+            Err(error) => {
+                assert!(error.contains("cannot start the request thread"), "{error}");
+                assert!(error.contains("simulated refusal"), "{error}");
+            }
+            Ok(_) => panic!("a refused thread was not an error"),
+        }
+    }
+
+    /// #387: a cancel that does not stop the worker is a wedged request.
+    /// The watchdog waits, and warns while the worker is still alive.
+    #[test]
+    fn a_worker_still_alive_after_the_wait_is_warned_about() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let witness = fired.clone();
+        warn_if_wedged(&done, Duration::from_millis(10), || {
+            witness.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(
+            fired.load(std::sync::atomic::Ordering::Relaxed),
+            "the still-alive worker was not warned about"
+        );
+    }
+
+    #[test]
+    fn a_worker_that_finished_before_the_wait_is_not_warned_about() {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished = done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let witness = fired.clone();
+        warn_if_wedged(&done, Duration::from_millis(50), || {
+            witness.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert!(
+            !fired.load(std::sync::atomic::Ordering::Relaxed),
+            "the finished worker was warned about"
+        );
     }
 }
