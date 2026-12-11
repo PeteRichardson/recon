@@ -70,3 +70,33 @@ jobs:
 
       - name: Build
         run: cargo build --release
+
+  # The Gen 2 generation feature, built on Linux (#694). The `llm-providers`
+  # feature has no target gates, so its code should build and pass on every
+  # platform, and this job is the standing proof of that claim (design §5,
+  # §7) — the CI that never compiled a build feature is how Gen 1's provider
+  # code could rot unnoticed (#392). It builds the feature only: the macOS
+  # job above stays the one that checks the whole app, and widening the
+  # supported-platform claim for recon itself is a separate decision this job
+  # does not make. The `foundation-models` feature stays a macOS-only
+  # experiment and is not built here.
+  llm-providers:
+    name: llm-providers feature (Linux)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # clippy without rustfmt: this job runs no formatting step, and the
+      # macOS job above is the one that checks formatting.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --features llm-providers -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --features llm-providers
