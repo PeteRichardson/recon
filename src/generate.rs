@@ -1339,6 +1339,11 @@ mod tests {
 /// the pattern passes the checks and matches between the expected count and
 /// three times it; PASS-WEAK when it passes but the count is outside that
 /// band; FAIL when no pattern passes in three tries.
+///
+/// `bench_475` runs the first four cases (the report that started the issue
+/// plus A-D) under the default conditions. `bench_wide_475` runs the whole
+/// set under three conditions: the baseline, phrase marks on, and an
+/// explicit temperature of 1.0 under a fm-rs model of its own.
 #[cfg(all(
     test,
     feature = "foundation-models",
@@ -1348,6 +1353,7 @@ mod tests {
 mod live_bench {
     use super::*;
     use crate::filter::DEFAULT_STEP_LIMIT;
+    use fm_rs::{GenerationOptions, Session, SystemLanguageModel};
 
     struct BenchCase {
         name: &'static str,
@@ -1356,9 +1362,138 @@ mod live_bench {
         must_match: Vec<usize>,
         must_not_match: Vec<usize>,
         expected: usize,
+        /// Phrase marks for the phrases condition: the selected text, and
+        /// the marked line it comes from.
+        phrases: Vec<(&'static str, usize)>,
     }
 
-    fn run_case(model: &Arc<dyn Model>, case: &BenchCase) -> String {
+    /// The model with one knob set: fm-rs under explicit generation
+    /// options, where `system()` uses the framework defaults.
+    struct TempModel {
+        model: SystemLanguageModel,
+        options: GenerationOptions,
+    }
+
+    impl TempModel {
+        fn new(temperature: f64) -> Option<Self> {
+            let model = SystemLanguageModel::new().ok()?;
+            let options = GenerationOptions::builder()
+                .temperature(temperature)
+                .build();
+            Some(Self { model, options })
+        }
+
+        fn respond(
+            &self,
+            instructions: &str,
+            text: &str,
+            cancel: &Cancel,
+        ) -> Result<String, String> {
+            let session =
+                Session::with_instructions(&self.model, instructions).map_err(|e| e.to_string())?;
+            let handle = session.cancellation_handle();
+            if !cancel.on_cancel(move || handle.cancel()) {
+                return Err("cancelled".to_string());
+            }
+            let answer = session
+                .respond(text, &self.options)
+                .map_err(|e| e.to_string())?;
+            Ok(answer.content().to_string())
+        }
+    }
+
+    impl Model for TempModel {
+        fn available(&self) -> bool {
+            self.model.is_available()
+        }
+
+        fn generate(
+            &self,
+            instructions: &str,
+            text: &str,
+            cancel: &Cancel,
+        ) -> Result<Candidate, String> {
+            super::parse_answer(&self.respond(instructions, text, cancel)?)
+        }
+
+        fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
+            super::parse_prompt(&self.respond(super::PROMPT_INSTRUCTIONS, text, cancel)?)
+        }
+    }
+
+    fn case_set() -> Vec<BenchCase> {
+        let deploy = "/Volumes/Disk8/data/afewlogs/0a430865-15f3-403d-b1d5-6377a0138bbe.log";
+        vec![
+            BenchCase {
+                name: "A",
+                path: "/Volumes/Disk8/data/afewlogs/0a31812f-fc71-4c3a-816f-10027c6b3cff.log",
+                request: "the argument parsing error message",
+                must_match: vec![16, 22],
+                must_not_match: vec![6, 9],
+                expected: 2,
+                phrases: vec![("Unrecognized argument", 16)],
+            },
+            BenchCase {
+                name: "B",
+                path: "/Volumes/Disk8/data/afewlogs/0a7943cc-63d7-43be-a827-0c9bfe840d46.log",
+                request: "the lines that say the deploy firewall context was enabled for a computer, but not the lines that disable it",
+                must_match: vec![7, 8],
+                must_not_match: vec![6, 30],
+                expected: 2,
+                phrases: vec![("Enabling deploy firewall context", 7)],
+            },
+            BenchCase {
+                name: "C",
+                path: deploy,
+                request: "the lines that report a deploy step finished, with its duration",
+                must_match: vec![259, 606, 759],
+                must_not_match: vec![59, 263, 611],
+                expected: 105,
+                phrases: vec![("Completed:", 259)],
+            },
+            BenchCase {
+                name: "D",
+                path: deploy,
+                request: "the line that starts a deploy step, written by deploy_runner with \"Starting:\" and the step name",
+                must_match: vec![196],
+                must_not_match: vec![611],
+                expected: 105,
+                phrases: vec![("Starting:", 196)],
+            },
+            BenchCase {
+                name: "E",
+                path: deploy,
+                request: "the lines that report a lidar sensor setup failure",
+                must_match: vec![3110, 3127],
+                must_not_match: vec![3108, 702],
+                expected: 16,
+                phrases: vec![("WARNING:vehicle.sensors.lidar.hesai", 3110)],
+            },
+            BenchCase {
+                name: "F",
+                path: "/Volumes/Disk8/data/afewlogs/00a87bc0-22cf-4689-9527-bfd13d0e06c7.log",
+                request: "the P2 timeout errors",
+                must_match: vec![1216, 1219, 1327],
+                must_not_match: vec![1, 2542],
+                expected: 39,
+                phrases: vec![
+                    ("P2 timeout", 1216),
+                    ("Did not receive response in time", 1219),
+                ],
+            },
+            BenchCase {
+                name: "G",
+                path: "/Volumes/Disk8/data/afewlogs/0a350a11-0bef-4dfe-a101-bdb97637e469.log",
+                request: "the lines that say an image is skipped",
+                must_match: vec![361, 363],
+                must_not_match: vec![67, 68],
+                expected: 654,
+                phrases: vec![("skipping:", 361), ("[os_operator_live]", 363)],
+            },
+        ]
+    }
+
+    fn run_case(model: &Arc<dyn Model>, case: &BenchCase, use_phrases: bool) -> String {
         let content = std::fs::read_to_string(case.path).expect("read the log");
         let lines: Vec<&str> = content.lines().collect();
         let pick = |ns: &[usize]| -> Vec<String> {
@@ -1379,10 +1514,19 @@ mod live_bench {
         let mm: Vec<&str> = must_match.iter().map(String::as_str).collect();
         let mn: Vec<&str> = must_not_match.iter().map(String::as_str).collect();
         let sm: Vec<&str> = sample.iter().map(String::as_str).collect();
+        let phrases: Vec<(&str, &str)> = if use_phrases {
+            case.phrases
+                .iter()
+                .map(|&(text, n)| (text, lines[n - 1]))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let text = request_text(&Parts {
             must_match: &mm,
             must_not_match: &mn,
             sample: &sm,
+            phrases: &phrases,
             request: case.request,
             ..Parts::default()
         });
@@ -1444,45 +1588,118 @@ mod live_bench {
     fn bench_475() {
         let model = system().expect("a model on this build");
         assert!(model.available(), "the model says it is not available");
-        let cases = [
-            BenchCase {
-                name: "A",
-                path: "/Volumes/Disk8/data/afewlogs/0a31812f-fc71-4c3a-816f-10027c6b3cff.log",
-                request: "the argument parsing error message",
-                must_match: vec![16, 22],
-                must_not_match: vec![6, 9],
-                expected: 2,
-            },
-            BenchCase {
-                name: "B",
-                path: "/Volumes/Disk8/data/afewlogs/0a7943cc-63d7-43be-a827-0c9bfe840d46.log",
-                request: "the lines that say the deploy firewall context was enabled for a computer, but not the lines that disable it",
-                must_match: vec![7, 8],
-                must_not_match: vec![6, 30],
-                expected: 2,
-            },
-            BenchCase {
-                name: "C",
-                path: "/Volumes/Disk8/data/afewlogs/0a430865-15f3-403d-b1d5-6377a0138bbe.log",
-                request: "the lines that report a deploy step finished, with its duration",
-                must_match: vec![259, 740, 2484],
-                must_not_match: vec![59, 263, 611],
-                expected: 105,
-            },
-            BenchCase {
-                name: "D",
-                path: "/Volumes/Disk8/data/afewlogs/0a430865-15f3-403d-b1d5-6377a0138bbe.log",
-                request: "the line that starts a deploy step, written by deploy_runner with \"Starting:\" and the step name",
-                must_match: vec![196],
-                must_not_match: vec![611],
-                expected: 105,
-            },
-        ];
         println!("\n================ bench 475 ================");
-        for case in &cases {
-            let verdict = run_case(&model, case);
+        for case in case_set().into_iter().take(4) {
+            let verdict = run_case(&model, &case, false);
             println!("[{}] {}: {}", case.name, case.request, verdict);
         }
         println!("===========================================\n");
+    }
+
+    /// The pattern a strong model should write from the same request text
+    /// and marks, checked with the real `verify` and the same band: it
+    /// shows whether the cases are winnable from the information the model
+    /// gets, so a FAIL measures the model, not the case.
+    fn check_pattern(case: &BenchCase, pattern: &str) -> String {
+        let content = std::fs::read_to_string(case.path).expect("read the log");
+        let lines: Vec<&str> = content.lines().collect();
+        let pick = |ns: &[usize]| -> Vec<&str> { ns.iter().map(|&n| lines[n - 1]).collect() };
+        match verify(
+            pattern,
+            Engine::Standard,
+            DEFAULT_STEP_LIMIT,
+            &pick(&case.must_match),
+            &pick(&case.must_not_match),
+        ) {
+            Err(rejection) => format!("WOULD FAIL: {}", rejection.reason()),
+            Ok(()) => {
+                let regex = LineRegex::new(pattern, Engine::Standard).expect("compiles");
+                let hits = lines
+                    .iter()
+                    .filter(|line| regex.is_match(line, DEFAULT_STEP_LIMIT))
+                    .count();
+                let low = case.expected;
+                let high = (case.expected * 3).max(case.expected + 1);
+                if hits < low || hits > high {
+                    format!("PASS-WEAK: matches {hits} (expected {})", case.expected)
+                } else {
+                    format!("PASS-USEFUL: matches {hits} (expected {})", case.expected)
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
+    fn bench_oracle_475() {
+        let oracle = [
+            ("A", "Unrecognized argument"),
+            ("B", "Enabling deploy firewall context"),
+            ("C", "Completed:"),
+            ("D", "Starting:"),
+            ("E", "WARNING:vehicle.sensors.lidar.hesai"),
+            ("F", "Did not receive response in time"),
+            ("G", "skipping: \\["),
+        ];
+        let cases = case_set();
+        println!("\n================ oracle 475 ================");
+        for (name, pattern) in oracle {
+            let case = cases.iter().find(|c| c.name == name).expect("case");
+            println!("[{name}] {pattern:?}: {}", check_pattern(case, pattern));
+        }
+        println!("===========================================\n");
+    }
+
+    #[test]
+    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
+    fn bench_wide_475() {
+        let base = system().expect("a model on this build");
+        assert!(base.available(), "the model says it is not available");
+        let temp: Arc<dyn Model> = Arc::new(TempModel::new(1.0).expect("a model"));
+
+        let mut results: Vec<(&'static str, &'static str, String)> = Vec::new();
+        for (condition, model, use_phrases, all) in [
+            ("baseline", &base, false, true),
+            ("phrases", &base, true, true),
+            ("temp1.0", &temp, false, false),
+        ] {
+            for case in case_set() {
+                if !all && !matches!(case.name, "A" | "C" | "D" | "F") {
+                    continue;
+                }
+                let verdict = run_case(model, &case, use_phrases);
+                println!("[{condition}][{}] {}", case.name, verdict);
+                results.push((case.name, condition, verdict));
+            }
+        }
+
+        println!("\n================ summary ================");
+        for condition in ["baseline", "phrases", "temp1.0"] {
+            let rows: Vec<&(&'static str, &'static str, String)> =
+                results.iter().filter(|r| r.1 == condition).collect();
+            let mark = |verdict: &str| {
+                if verdict.starts_with("PASS-USEFUL") {
+                    "U"
+                } else if verdict.starts_with("PASS-WEAK") {
+                    "W"
+                } else {
+                    "F"
+                }
+            };
+            let useful = rows.iter().filter(|r| mark(&r.2) == "U").count();
+            let weak = rows.iter().filter(|r| mark(&r.2) == "W").count();
+            let names: Vec<String> = rows
+                .iter()
+                .map(|r| format!("{}:{}", r.0, mark(&r.2)))
+                .collect();
+            println!(
+                "{condition}: {} useful, {weak} weak, {} failed, of {} [{}]",
+                useful,
+                rows.len() - useful - weak,
+                rows.len(),
+                names.join(" ")
+            );
+        }
+        println!("=========================================\n");
     }
 }
