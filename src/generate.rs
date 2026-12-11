@@ -192,13 +192,13 @@ pub trait Model: Send + Sync {
 /// The model this build has, or `None` when it has none.
 #[must_use]
 pub fn system() -> Option<Arc<dyn Model>> {
-    // The #475 alternative comes first: on a build with both features, the
-    // local LLM over the OpenAI protocol is the model the editor talks to.
-    #[cfg(feature = "openai-models")]
+    // The Gen 2 providers come first: on a build with both features, the
+    // configured LLM provider is the model the editor talks to.
+    #[cfg(feature = "llm-providers")]
     {
-        Some(Arc::new(openai::OpenAiModel))
+        Some(Arc::new(providers::ProviderModel))
     }
-    #[cfg(not(feature = "openai-models"))]
+    #[cfg(not(feature = "llm-providers"))]
     {
         #[cfg(all(
             feature = "foundation-models",
@@ -219,38 +219,178 @@ pub fn system() -> Option<Arc<dyn Model>> {
     }
 }
 
-/// The local LLM over the `OpenAI` protocol (#475 alternative, proof of
-/// concept). The configuration is hardcoded on purpose: this is a proof of
-/// concept, and the endpoint is the server on the machine that runs the
-/// benchmark. A real integration would take the URL, the key and the model
-/// from the config, like the editor and clipboard templates.
-#[cfg(feature = "openai-models")]
-mod openai {
+/// LLM providers behind the request line (#475, Gen 2). Two wire protocols,
+/// because that is what the wild settles on: `OpenAI` Chat Completions is
+/// the lingua franca — local servers, `OpenRouter`, most cloud providers,
+/// and `Gemini` through its compat endpoint — and `Anthropic` Messages is
+/// the one big ecosystem that does not speak it. Anything else can be
+/// fronted by a proxy that normalizes to `OpenAI` (`LiteLLM`, `OpenRouter`);
+/// recon does not chase schemas.
+///
+/// The configuration is hardcoded for the proof of concept: the endpoint is
+/// the server on the machine that runs the benchmark. The `[model]` config
+/// table is Gen 2 work.
+#[cfg(feature = "llm-providers")]
+mod providers {
     use super::{Cancel, Candidate, Model, PROMPT_INSTRUCTIONS};
     use std::sync::OnceLock;
     use std::time::Duration;
 
-    /// The local server. Hardcoded for the proof of concept.
-    const BASE_URL: &str = "http://localhost:8000/v1";
+    /// The wire protocol a server speaks.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    enum Protocol {
+        /// `OpenAI` Chat Completions: a system message, and the answer at
+        /// `choices[0].message.content`.
+        #[default]
+        OpenAi,
+        /// `Anthropic` Messages: a top-level `system` parameter, a required
+        /// `max_tokens`, and the answer in `content` blocks.
+        Anthropic,
+    }
 
+    impl Protocol {
+        /// The endpoint of one answer.
+        fn answer_url(self, base_url: &str) -> String {
+            match self {
+                Self::OpenAi => format!("{base_url}/chat/completions"),
+                Self::Anthropic => format!("{base_url}/messages"),
+            }
+        }
+
+        /// The endpoint of the model list. Both protocols answer with
+        /// `data[].id`.
+        fn models_url(self, base_url: &str) -> String {
+            format!("{base_url}/models")
+        }
+    }
+
+    /// The request body, as the protocol wants it. Pure, so the tests check
+    /// the mapping without a server.
+    fn request_body(
+        protocol: Protocol,
+        model: &str,
+        instructions: &str,
+        text: &str,
+        max_tokens: u32,
+    ) -> serde_json::Value {
+        match protocol {
+            Protocol::OpenAi => serde_json::json!({
+                "model": model,
+                "messages": [
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": text},
+                ],
+            }),
+            Protocol::Anthropic => serde_json::json!({
+                "model": model,
+                // Anthropic requires max_tokens; the answer is two lines.
+                "max_tokens": max_tokens,
+                "system": instructions,
+                "messages": [{"role": "user", "content": text}],
+            }),
+        }
+    }
+
+    /// The answer's text, from the response shape. Pure. The Anthropic
+    /// content array can hold thinking blocks; only text blocks are the
+    /// answer.
+    fn parse_content(protocol: Protocol, reply: &serde_json::Value) -> Result<String, String> {
+        match protocol {
+            Protocol::OpenAi => reply["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| "the answer had no content".to_string()),
+            Protocol::Anthropic => {
+                let blocks = reply["content"]
+                    .as_array()
+                    .ok_or("the answer had no content blocks")?;
+                let mut text = String::new();
+                for block in blocks {
+                    if block["type"] != "text" {
+                        continue;
+                    }
+                    if let Some(part) = block["text"].as_str() {
+                        text.push_str(part);
+                    }
+                }
+                if text.is_empty() {
+                    return Err("the answer had no text block".to_string());
+                }
+                Ok(text)
+            }
+        }
+    }
+
+    /// The server's error message, from the two error shapes. Pure.
+    fn parse_error(reply: &serde_json::Value) -> String {
+        reply["error"]["message"]
+            .as_str()
+            .or_else(|| reply["message"].as_str())
+            .unwrap_or("the server gave no error message")
+            .to_string()
+    }
+
+    /// The proof of concept's configuration, hardcoded. The `[model]` table
+    /// is Gen 2 work; until then these are the settings, and the key comes
+    /// from the environment.
+    const POC_PROTOCOL: &str = "openai";
+    const POC_BASE_URL: &str = "http://localhost:8000/v1";
+    /// The key for providers that need one: `Anthropic`, and some clouds
+    /// that speak the `OpenAI` protocol. A local server needs none.
+    const API_KEY_ENV: &str = "RECON_LLM_API_KEY";
+    const ANTHROPIC_VERSION: &str = "2023-06-01";
+    /// The answer is a pattern line and one explanation line.
+    const MAX_TOKENS: u32 = 1024;
     /// A 35B model on a busy machine can take minutes; the editor's own
     /// cancel is the user's stop, this is the floor under a wedged socket.
     const TIMEOUT: Duration = Duration::from_secs(300);
+
+    /// The protocol the proof of concept speaks. The `[model]` config table
+    /// will parse a protocol name from the config; until then it is a
+    /// constant, parsed the same way.
+    fn poc_protocol() -> Protocol {
+        if POC_PROTOCOL.eq_ignore_ascii_case("anthropic") {
+            Protocol::Anthropic
+        } else {
+            Protocol::OpenAi
+        }
+    }
 
     fn agent() -> &'static ureq::Agent {
         static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
         AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(TIMEOUT).build())
     }
 
+    /// The protocol's auth, on a request about to be sent.
+    fn with_auth(req: ureq::Request, protocol: Protocol) -> Result<ureq::Request, String> {
+        match protocol {
+            Protocol::OpenAi => match std::env::var(API_KEY_ENV) {
+                Ok(key) => Ok(req.set("authorization", &format!("Bearer {key}"))),
+                // A local server needs no key; a cloud one answers without
+                // it, and the answer's error says so.
+                Err(_) => Ok(req),
+            },
+            Protocol::Anthropic => {
+                let key = std::env::var(API_KEY_ENV).map_err(|_| {
+                    "the Anthropic protocol needs the key in RECON_LLM_API_KEY".to_string()
+                })?;
+                Ok(req
+                    .set("x-api-key", &key)
+                    .set("anthropic-version", ANTHROPIC_VERSION))
+            }
+        }
+    }
+
     /// The server's first model, asked once and cached. A hardcoded model id
-    /// goes stale when the server's model changes; the list does not.
-    fn model_id() -> Result<String, String> {
+    /// goes stale when the server's model changes; the list does not. The
+    /// proof of concept has one provider, so one cache.
+    fn model_id(protocol: Protocol, base_url: &str) -> Result<String, String> {
         static ID: OnceLock<String> = OnceLock::new();
         if let Some(id) = ID.get() {
             return Ok(id.clone());
         }
-        let reply: serde_json::Value = agent()
-            .get(&format!("{BASE_URL}/models"))
+        let req = with_auth(agent().get(&protocol.models_url(base_url)), protocol)?;
+        let reply: serde_json::Value = req
             .call()
             .map_err(|e| format!("the model list failed: {e}"))?
             .into_json()
@@ -262,36 +402,47 @@ mod openai {
         Ok(ID.get_or_init(|| id.clone()).clone())
     }
 
-    /// One chat completion: the instructions as the system message, the
-    /// request text as the user message, and the answer's content back.
+    /// One answer: the instructions and the request text, mapped to the
+    /// protocol, sent, and the answer's text read back.
     fn complete(instructions: &str, text: &str) -> Result<String, String> {
-        let body = serde_json::json!({
-            "model": model_id()?,
-            "messages": [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": text},
-            ],
-        });
-        let reply: serde_json::Value = agent()
-            .post(&format!("{BASE_URL}/chat/completions"))
-            .send_json(&body)
-            .map_err(|e| format!("the request failed: {e}"))?
+        let protocol = poc_protocol();
+        let base = POC_BASE_URL;
+        let body = request_body(
+            protocol,
+            &model_id(protocol, base)?,
+            instructions,
+            text,
+            MAX_TOKENS,
+        );
+        let req = with_auth(agent().post(&protocol.answer_url(base)), protocol)?;
+        let response = match req.send_json(&body) {
+            Ok(response) => response,
+            Err(ureq::Error::Status(code, response)) => {
+                let parsed: Result<serde_json::Value, _> = response.into_json();
+                return Err(match parsed {
+                    Ok(value) => parse_error(&value),
+                    Err(_) => format!("the server answered {code}"),
+                });
+            }
+            Err(error) => return Err(format!("the request failed: {error}")),
+        };
+        let reply: serde_json::Value = response
             .into_json()
             .map_err(|e| format!("the answer was not JSON: {e}"))?;
-        let content = reply["choices"][0]["message"]["content"]
-            .as_str()
-            .ok_or("the answer had no content")?;
-        Ok(content.to_string())
+        if reply.get("error").is_some() {
+            return Err(parse_error(&reply));
+        }
+        parse_content(protocol, &reply)
     }
 
-    /// The local LLM. `available` is always true: a ping per editor open is
-    /// a network call, and a dead server surfaces as the request's error.
-    /// `Cancel` cannot stop a request already running — ureq blocks until
-    /// the answer or the timeout. The editor drops a cancelled reply, so a
-    /// cancel costs the wait, not correctness.
-    pub(super) struct OpenAiModel;
+    /// The provider-backed model. `available` is always true: a ping per
+    /// editor open is a network call, and a dead server surfaces as the
+    /// request's error. `Cancel` cannot stop a request already running —
+    /// ureq blocks until the answer or the timeout. The editor drops a
+    /// cancelled reply, so a cancel costs the wait, not correctness.
+    pub(super) struct ProviderModel;
 
-    impl Model for OpenAiModel {
+    impl Model for ProviderModel {
         fn available(&self) -> bool {
             true
         }
@@ -307,6 +458,89 @@ mod openai {
 
         fn consolidate(&self, text: &str, _cancel: &Cancel) -> Result<String, String> {
             super::parse_prompt(&complete(PROMPT_INSTRUCTIONS, text)?)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_urls_follow_the_protocols() {
+            assert_eq!(
+                Protocol::OpenAi.answer_url("http://h/v1"),
+                "http://h/v1/chat/completions"
+            );
+            assert_eq!(
+                Protocol::Anthropic.answer_url("http://h/v1"),
+                "http://h/v1/messages"
+            );
+            assert_eq!(
+                Protocol::OpenAi.models_url("http://h/v1"),
+                "http://h/v1/models"
+            );
+            assert_eq!(
+                Protocol::Anthropic.models_url("http://h/v1"),
+                "http://h/v1/models"
+            );
+        }
+
+        #[test]
+        fn the_openai_body_carries_a_system_message() {
+            let body = request_body(Protocol::OpenAi, "m", "instr", "req", MAX_TOKENS);
+            assert_eq!(body["messages"][0]["role"], "system");
+            assert_eq!(body["messages"][0]["content"], "instr");
+            assert_eq!(body["messages"][1]["role"], "user");
+            assert_eq!(body["messages"][1]["content"], "req");
+            assert!(body.get("max_tokens").is_none());
+        }
+
+        #[test]
+        fn the_anthropic_body_hoists_system_and_sets_max_tokens() {
+            let body = request_body(Protocol::Anthropic, "m", "instr", "req", MAX_TOKENS);
+            assert_eq!(body["system"], "instr");
+            assert_eq!(body["max_tokens"], MAX_TOKENS);
+            assert_eq!(body["messages"].as_array().map(Vec::len), Some(1));
+            assert_eq!(body["messages"][0]["role"], "user");
+        }
+
+        #[test]
+        fn the_openai_answer_is_the_choice_message() {
+            let reply = serde_json::json!({"choices": [{"message": {"content": "pattern: x"}}]});
+            assert_eq!(
+                parse_content(Protocol::OpenAi, &reply).unwrap(),
+                "pattern: x"
+            );
+        }
+
+        #[test]
+        fn the_anthropic_answer_reads_text_blocks_and_skips_the_rest() {
+            let reply = serde_json::json!({"content": [
+                {"type": "thinking", "thinking": "hmm"},
+                {"type": "text", "text": "pattern: x"},
+                {"type": "text", "text": "\nexplanation: y"}
+            ]});
+            assert_eq!(
+                parse_content(Protocol::Anthropic, &reply).unwrap(),
+                "pattern: x\nexplanation: y"
+            );
+        }
+
+        #[test]
+        fn a_thinking_only_answer_is_an_error() {
+            let reply = serde_json::json!({"content": [{"type": "thinking", "thinking": "hmm"}]});
+            assert!(parse_content(Protocol::Anthropic, &reply).is_err());
+        }
+
+        #[test]
+        fn both_error_shapes_give_the_message() {
+            let openai = serde_json::json!({"error": {"message": "bad key"}});
+            assert_eq!(parse_error(&openai), "bad key");
+            let anthropic = serde_json::json!({
+                "type": "error",
+                "error": {"type": "authentication_error", "message": "bad key"}
+            });
+            assert_eq!(parse_error(&anthropic), "bad key");
         }
     }
 }
@@ -836,7 +1070,7 @@ fn section(text: &mut String, heading: &str, lines: &[&str]) {
 
 #[cfg(all(
     feature = "foundation-models",
-    not(feature = "openai-models"),
+    not(feature = "llm-providers"),
     target_os = "macos",
     target_arch = "aarch64"
 ))]
