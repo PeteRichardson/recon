@@ -709,7 +709,13 @@ fn files_writes_a_non_utf8_name_as_its_bytes() {
         panic!("silent");
     };
 
-    let expected = emit::path_bytes(&dir.join(odd));
+    // The emitted line is an absolute path (`--emit files`' contract,
+    // #19 of `emit.rs`), and `fixture_dir` is relative to the manifest:
+    // absolutise the expectation the way the explorer absolutises its
+    // directory, `lexical_absolute`, symlinks and all (#694's Linux job
+    // caught this — the test never ran on macOS, whose filesystems
+    // reject the name above).
+    let expected = emit::path_bytes(&crate::path::lexical_absolute(&dir.join(odd)));
     assert_eq!(lines, vec![expected]);
 }
 
