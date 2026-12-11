@@ -625,6 +625,15 @@ pub(crate) enum Rejection {
     MatchesNothing,
 }
 
+/// The advice that goes with a rejection of the checks (#475): the retry
+/// loop's feedback used to list the wrong lines only, and the model gave
+/// the same wrong pattern back. It has to be told what to change.
+const GENERALIZE: &str = "\
+Write an expression that generalizes: keep the text the lines to match have \
+in common, and use \\w+, \\d+ or .* for the parts that change. Match every \
+literal character of a line as itself: ( ) [ ] . : and spaces are text, and \
+need a backslash only where the expression would read them as syntax.\n\n";
+
 impl Rejection {
     /// What the model is told about it, under the pattern.
     fn feedback(&self) -> String {
@@ -649,6 +658,7 @@ impl Rejection {
                     "It matches these lines, which it must not match:",
                     must_not_match,
                 );
+                text.push_str(GENERALIZE);
                 text
             }
             Self::MatchesNothing => {
@@ -1125,16 +1135,16 @@ mod tests {
                 },
             ),
         ];
-        assert_eq!(
-            retry_text("Request: x\n", &rejected),
-            "Request: x\n\n\
+        let expected = "Request: x\n\n\
              Your earlier answers to this request were wrong.\n\n\
              Pattern: a(\nIt does not compile: unclosed group\n\n\
              Pattern: a\n\
              It does not match these lines, which it must match:\n\"b\"\n\n\
-             It matches these lines, which it must not match:\n\"a DEMO\"\n\n\
-             Write a pattern that does not have these problems.\n"
-        );
+             It matches these lines, which it must not match:\n\"a DEMO\"\n\n"
+            .to_string()
+            + GENERALIZE
+            + "Write a pattern that does not have these problems.\n";
+        assert_eq!(retry_text("Request: x\n", &rejected), expected);
     }
 
     #[test]
@@ -1315,5 +1325,164 @@ mod tests {
             !fired.load(std::sync::atomic::Ordering::Relaxed),
             "the finished worker was warned about"
         );
+    }
+}
+
+/// Scratch experiment for #475, run by hand with the real on-device model:
+///
+/// ```console
+/// cargo test --features foundation-models --lib generate::live_bench -- --ignored --nocapture
+/// ```
+///
+/// It reads logs from a fixed volume, so it stays `#[ignore]`d and out of
+/// every suite. The verdict rules were set before the run: PASS-USEFUL when
+/// the pattern passes the checks and matches between the expected count and
+/// three times it; PASS-WEAK when it passes but the count is outside that
+/// band; FAIL when no pattern passes in three tries.
+#[cfg(all(
+    test,
+    feature = "foundation-models",
+    target_os = "macos",
+    target_arch = "aarch64"
+))]
+mod live_bench {
+    use super::*;
+    use crate::filter::DEFAULT_STEP_LIMIT;
+
+    struct BenchCase {
+        name: &'static str,
+        path: &'static str,
+        request: &'static str,
+        must_match: Vec<usize>,
+        must_not_match: Vec<usize>,
+        expected: usize,
+    }
+
+    fn run_case(model: &Arc<dyn Model>, case: &BenchCase) -> String {
+        let content = std::fs::read_to_string(case.path).expect("read the log");
+        let lines: Vec<&str> = content.lines().collect();
+        let pick = |ns: &[usize]| -> Vec<String> {
+            ns.iter().map(|&n| lines[n - 1].to_string()).collect()
+        };
+        let must_match = pick(&case.must_match);
+        let must_not_match = pick(&case.must_not_match);
+        let mut sample: Vec<String> = Vec::new();
+        let step = (lines.len() / SAMPLE_LINES).max(1);
+        for index in (0..lines.len()).step_by(step) {
+            if !lines[index].trim().is_empty() {
+                sample.push(lines[index].to_string());
+            }
+            if sample.len() == SAMPLE_LINES {
+                break;
+            }
+        }
+        let mm: Vec<&str> = must_match.iter().map(String::as_str).collect();
+        let mn: Vec<&str> = must_not_match.iter().map(String::as_str).collect();
+        let sm: Vec<&str> = sample.iter().map(String::as_str).collect();
+        let text = request_text(&Parts {
+            must_match: &mm,
+            must_not_match: &mn,
+            sample: &sm,
+            request: case.request,
+            ..Parts::default()
+        });
+        let instructions = instructions(Engine::Standard);
+        let mut rejected: Vec<(String, Rejection)> = Vec::new();
+
+        for attempt in 1..=ATTEMPTS {
+            let ask = if rejected.is_empty() {
+                text.clone()
+            } else {
+                retry_text(&text, &rejected)
+            };
+            // The editor stops on a model error; so does this.
+            let candidate = match model.generate(instructions, &ask, &Cancel::default()) {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    return format!("FAIL (model error at try {attempt}): {error}");
+                }
+            };
+            println!("  [{}] try {attempt}: {:?}", case.name, candidate.pattern);
+            match verify(
+                &candidate.pattern,
+                Engine::Standard,
+                DEFAULT_STEP_LIMIT,
+                &mm,
+                &mn,
+            ) {
+                Ok(()) => {
+                    let regex =
+                        LineRegex::new(&candidate.pattern, Engine::Standard).expect("compiles");
+                    let hits = lines
+                        .iter()
+                        .filter(|line| regex.is_match(line, DEFAULT_STEP_LIMIT))
+                        .count();
+                    let low = case.expected;
+                    let high = (case.expected * 3).max(case.expected + 1);
+                    let verdict = if hits < low || hits > high {
+                        "PASS-WEAK"
+                    } else {
+                        "PASS-USEFUL"
+                    };
+                    return format!(
+                        "{verdict} at try {attempt}; matches {hits} of {} lines (expected {})",
+                        lines.len(),
+                        case.expected
+                    );
+                }
+                Err(rejection) => {
+                    println!("      REJECTED: {}", rejection.reason());
+                    rejected.push((candidate.pattern.clone(), rejection));
+                }
+            }
+        }
+        "FAIL (no pattern passed in 3 tries)".to_string()
+    }
+
+    #[test]
+    #[ignore = "scratch experiment for #475: reads logs from a fixed volume"]
+    fn bench_475() {
+        let model = system().expect("a model on this build");
+        assert!(model.available(), "the model says it is not available");
+        let cases = [
+            BenchCase {
+                name: "A",
+                path: "/Volumes/Disk8/data/afewlogs/0a31812f-fc71-4c3a-816f-10027c6b3cff.log",
+                request: "the argument parsing error message",
+                must_match: vec![16, 22],
+                must_not_match: vec![6, 9],
+                expected: 2,
+            },
+            BenchCase {
+                name: "B",
+                path: "/Volumes/Disk8/data/afewlogs/0a7943cc-63d7-43be-a827-0c9bfe840d46.log",
+                request: "the lines that say the deploy firewall context was enabled for a computer, but not the lines that disable it",
+                must_match: vec![7, 8],
+                must_not_match: vec![6, 30],
+                expected: 2,
+            },
+            BenchCase {
+                name: "C",
+                path: "/Volumes/Disk8/data/afewlogs/0a430865-15f3-403d-b1d5-6377a0138bbe.log",
+                request: "the lines that report a deploy step finished, with its duration",
+                must_match: vec![259, 740, 2484],
+                must_not_match: vec![59, 263, 611],
+                expected: 105,
+            },
+            BenchCase {
+                name: "D",
+                path: "/Volumes/Disk8/data/afewlogs/0a430865-15f3-403d-b1d5-6377a0138bbe.log",
+                request: "the line that starts a deploy step, written by deploy_runner with \"Starting:\" and the step name",
+                must_match: vec![196],
+                must_not_match: vec![611],
+                expected: 105,
+            },
+        ];
+        println!("\n================ bench 475 ================");
+        for case in &cases {
+            let verdict = run_case(&model, case);
+            println!("[{}] {}: {}", case.name, case.request, verdict);
+        }
+        println!("===========================================\n");
     }
 }
