@@ -2008,17 +2008,19 @@ pattern = 'plain'
 
     #[test]
     fn a_missing_file_is_the_builtin_set_alone() {
-        let sets =
-            load_from(Path::new("target/test-config/no-such-filters.toml")).expect("not an error");
+        // A claimed directory, so the path lives under the fixture root and
+        // no other test can create the file behind this one's back (#343);
+        // the file itself is never created — that is what the test is about.
+        let dir = crate::fixtures::fixture_dir("missing-filters-parent");
+        let sets = load_from(&dir.join("no-such-filters.toml")).expect("not an error");
         assert_eq!(sets.len(), 1);
         assert!(sets[0].builtin);
     }
 
     #[test]
     fn a_directory_in_the_files_place_is_an_error() {
-        let dir = Path::new("target/test-config/filters-as-a-dir.toml");
-        std::fs::create_dir_all(dir).expect("mkdir");
-        assert!(matches!(load_from(dir), Err(Error::Read { .. })));
+        let dir = crate::fixtures::fixture_dir("filters-as-a-dir.toml");
+        assert!(matches!(load_from(&dir), Err(Error::Read { .. })));
     }
 
     // ---- listed (#282) -----------------------------------------------------
@@ -2353,13 +2355,12 @@ pattern = 'plain'
 
     // ---- RECON_FILTER_PATH (#46) -------------------------------------------
 
-    /// A fresh directory under `target/`, emptied first so a rerun starts
-    /// from what the test writes and nothing else.
+    /// A fresh directory under the one fixture root, so a rerun starts from
+    /// what the test writes and nothing else. The `filter-path-` prefix keeps
+    /// these names unique in the one registry: "ignore" alone is too generic
+    /// to claim globally (#343).
     fn scratch_dir(name: &str) -> PathBuf {
-        let dir = Path::new("target/test-config/filter-path").join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        dir
+        crate::fixtures::fixture_dir(&format!("filter-path-{name}"))
     }
 
     fn write(path: &Path, text: &str) {

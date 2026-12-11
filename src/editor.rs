@@ -925,24 +925,8 @@ mod tests {
     use super::*;
     use std::ffi::OsStr;
     use std::fs;
-    use std::sync::Mutex;
 
     // ---- project root --------------------------------------------------
-
-    /// Same guard, and same reasoning, as `config.rs`'s `CONFIG_FIXTURE_NAMES`:
-    /// these tests write real directories under `target/` and run in parallel.
-    static EDITOR_FIXTURE_NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    fn claim_fixture_name(name: &str) {
-        let mut names = EDITOR_FIXTURE_NAMES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        assert!(
-            !names.iter().any(|used| used == name),
-            "editor fixture name {name:?} is already in use by another test — pick a unique name"
-        );
-        names.push(name.to_string());
-    }
 
     /// Build `target/test-editor/<name>/` with the given relative paths in it.
     /// A path ending in `/` becomes a directory; anything else an empty file.
@@ -955,12 +939,11 @@ mod tests {
     }
 
     fn tree_under(parent: &Path, name: &str, paths: &[&str]) -> PathBuf {
-        claim_fixture_name(name);
-        let root = std::path::absolute(parent.join(name)).expect("absolute fixture root");
-        // Left over from a previous run, which would otherwise leave a marker
-        // in place that this test never asked for.
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create fixture root");
+        // Claimed and recreated through the one registry, case-insensitively
+        // (#343). The root stays the caller's: one test builds its fixture
+        // under the system temp directory.
+        let root = std::path::absolute(crate::fixtures::fixture_dir_under(parent, name))
+            .expect("absolute fixture root");
         for path in paths {
             let full = root.join(path);
             if path.ends_with('/') {
@@ -973,6 +956,15 @@ mod tests {
             }
         }
         root
+    }
+
+    /// The same collision guard the central registry enforces: two names
+    /// differing only in case are one path on macOS (#343).
+    #[test]
+    #[should_panic(expected = "already in use")]
+    fn a_case_differing_editor_tree_name_is_a_collision() {
+        tree("zz_case_probe_editor", &["Cargo.toml"]);
+        tree("ZZ_CASE_PROBE_EDITOR", &["Cargo.toml"]);
     }
 
     #[test]
