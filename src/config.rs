@@ -160,6 +160,14 @@ pub struct Config {
     )]
     pub clipboard: Option<String>,
 
+    /// The LLM server recon asks for a pattern (#692), from `[model]` in
+    /// `config.toml`. `#[arg(skip)]` because there is deliberately no flag
+    /// and no `RECON_` variable for it: the table is file-only, and the API
+    /// key arrives in the environment variable `api_key_env` names, read
+    /// when a request is about to be sent.
+    #[arg(skip)]
+    pub model: Option<ModelConfig>,
+
     /// Print a ready-to-paste `[editor]` stanza and exit. Takes a flavour —
     /// `zed`, `vscode`, `wezterm-nvim`, … — or `auto` to guess from `$TERM_PROGRAM`
     /// and `$LC_TERMINAL`.
@@ -715,6 +723,10 @@ pub struct FileConfig {
     pub editor: Option<EditorConfig>,
     #[serde(default)]
     pub clipboard: Option<ClipboardConfig>,
+    /// `[model]` (#692): the LLM server recon asks for a pattern. File-only,
+    /// like the table itself — see `Config::model`.
+    #[serde(default)]
+    pub model: Option<ModelConfig>,
     /// `[filters]`. Same absent-vs-empty reasoning as `editor`.
     pub filters: Option<FiltersConfig>,
     /// `[syntax]`. Same again.
@@ -961,6 +973,55 @@ pub(crate) fn parse_colour(spelling: &str) -> Result<Color, String> {
 #[serde(deny_unknown_fields)]
 pub struct ClipboardConfig {
     pub command: Option<String>,
+}
+
+/// The `[model]` table (#692): the LLM server recon asks for a pattern.
+///
+/// File-only: no flag and no `RECON_` variable of its own — the API key
+/// arrives in the environment variable `api_key_env` names, read when a
+/// request is about to be sent. `base_url` is required: a table that names
+/// a server without saying which is a mistake worth a parse error, not a
+/// silent default to localhost.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ModelConfig {
+    /// The wire protocol: `"openai"` (the default) or `"anthropic"`,
+    /// case-insensitive. Anything else is refused at parse time.
+    #[serde(default, deserialize_with = "protocol_spelling")]
+    pub protocol: Option<String>,
+    /// The server's base URL, e.g. `"http://localhost:8000/v1"`.
+    pub base_url: String,
+    /// The model id to ask for. Absent or empty: the server's first listed
+    /// model — a hardcoded id goes stale when the server's model changes.
+    pub model: Option<String>,
+    /// The request timeout in seconds; 300 when absent. Non-zero: a zero
+    /// timeout is refused at parse time, as `[filters]` does for its step
+    /// limit (#474).
+    pub timeout_s: Option<std::num::NonZeroU64>,
+    /// The environment variable holding the API key; `RECON_LLM_API_KEY`
+    /// when absent. The key itself is never in the file.
+    pub api_key_env: Option<String>,
+}
+
+/// Parse a protocol spelling against the two protocols recon speaks,
+/// case-insensitively. Anything else is a parse error naming the two — the
+/// same shape as `theme_spelling`: a typo names the file and the line, not
+/// the first request that fails.
+fn protocol_spelling<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error;
+
+    let Some(spelling) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if spelling.eq_ignore_ascii_case("openai") || spelling.eq_ignore_ascii_case("anthropic") {
+        return Ok(Some(spelling));
+    }
+    Err(D::Error::custom(format!(
+        "protocol {spelling:?} is not one recon speaks — the protocols are \"openai\" and \"anthropic\""
+    )))
 }
 
 /// The `[editor]` table.
@@ -1908,6 +1969,7 @@ impl Config {
             background,
             editor,
             clipboard,
+            model,
             filters,
             syntax,
             view,
@@ -1942,6 +2004,10 @@ impl Config {
             && let Some(command) = command
         {
             self.clipboard.get_or_insert_with(|| command.clone());
+        }
+
+        if let Some(model) = model {
+            self.model.get_or_insert_with(|| model.clone());
         }
 
         if let Some(FiltersConfig {
@@ -5168,5 +5234,89 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("Mod-Q"), "{message}");
         assert!(message.contains("global.quit"), "{message}");
+    }
+
+    // ---- [model] (#692) --------------------------------------------------
+
+    /// The table that lets recon ask any server: `base_url` names it, and
+    /// everything else defaults. (#692, spec §4.)
+    #[test]
+    fn a_model_table_with_a_base_url_parses() {
+        let path = fixture(
+            "model-table.toml",
+            "[model]\nbase_url = \"http://localhost:8000/v1\"\n",
+        );
+        let file = load_from(&path).expect("a valid [model]");
+        assert_eq!(
+            file.model,
+            Some(ModelConfig {
+                protocol: None,
+                base_url: "http://localhost:8000/v1".to_string(),
+                model: None,
+                timeout_s: None,
+                api_key_env: None,
+            })
+        );
+    }
+
+    /// A table that names a server without saying which is a parse error,
+    /// not a silent default to localhost: the mistake is named at startup.
+    #[test]
+    fn a_model_table_without_a_base_url_names_the_field() {
+        let path = fixture("model-no-base.toml", "[model]\nprotocol = \"openai\"\n");
+        let err = load_from(&path).expect_err("base_url is required");
+        assert!(err.to_string().contains("base_url"), "{err}");
+    }
+
+    /// A protocol recon does not speak is refused at parse time, naming the
+    /// two it does — not at the first request.
+    #[test]
+    fn a_model_protocol_recon_does_not_speak_is_a_parse_error() {
+        let path = fixture(
+            "model-bad-protocol.toml",
+            "[model]\nbase_url = \"http://x/v1\"\nprotocol = \"ollama\"\n",
+        );
+        let err = load_from(&path).expect_err("ollama is not spoken");
+        let message = err.to_string();
+        assert!(message.contains("openai"), "{message}");
+        assert!(message.contains("anthropic"), "{message}");
+    }
+
+    /// A zero timeout means "no limit" on some stacks and "instant death"
+    /// on others; the `NonZero` type refuses it at parse time, as `[filters]`
+    /// does for its step limit (#474).
+    #[test]
+    fn a_model_timeout_of_zero_is_a_parse_error() {
+        let path = fixture(
+            "model-zero-timeout.toml",
+            "[model]\nbase_url = \"http://x/v1\"\ntimeout_s = 0\n",
+        );
+        assert!(load_from(&path).is_err(), "zero is refused");
+    }
+
+    /// A key recon does not know is refused — `deny_unknown_fields`, like
+    /// the other tables, so a misspelt `baseurl` is not silently ignored.
+    #[test]
+    fn an_unknown_key_in_the_model_table_is_a_parse_error() {
+        let path = fixture("model-typo.toml", "[model]\nbaseurl = \"http://x/v1\"\n");
+        let err = load_from(&path).expect_err("a typo is refused");
+        assert!(err.to_string().contains("baseurl"), "{err}");
+    }
+
+    /// #692: `[model]` reaches the resolved config. The table is file-only —
+    /// no flag and no `RECON_` variable of its own — so there is no layer
+    /// above the file to beat.
+    #[test]
+    fn a_model_table_reaches_the_resolved_config() {
+        let path = fixture(
+            "model-reach.toml",
+            "[model]\nbase_url = \"http://localhost:8000/v1\"\nprotocol = \"anthropic\"\n",
+        );
+        let file = load_from(&path).expect("a valid [model]");
+        let mut config = Config::default();
+        config.apply(&file);
+        let model = config.model.expect("the [model] table reached the config");
+        assert_eq!(model.base_url, "http://localhost:8000/v1");
+        assert_eq!(model.protocol.as_deref(), Some("anthropic"));
     }
 }
