@@ -246,10 +246,13 @@ recon 0.1.0+5.g1a2b3c4.dirty (my-branch)
 checkout: /Users/me/projects/recon
 built: 2026-10-13T11:32:07-07:00
 foundation-models: off
+model: openai protocol at http://localhost:8000/v1, asking for qwen-test
 ```
 
 The first line is the build stamp. `recon -V` prints it alone, and the
-keymap overlay (`?`) shows all four lines at the bottom.
+keymap overlay (`?`) shows the build lines at the bottom. The `model:` line
+comes after them, in a build with the `llm-providers` feature, and names
+what `--version` would ask: see below the table.
 
 | Part | Meaning |
 |---|---|
@@ -259,6 +262,7 @@ keymap overlay (`?`) shows all four lines at the bottom.
 | `(my-branch)` | The branch, or `(detached)` |
 | `checkout:` | The directory the build came from |
 | `built:` | Local time of the last real rebuild |
+| `model:` | What the filter editor would ask, in a `llm-providers` build: the protocol, the server, and the model — or `none`, with no `[model]` table |
 
 A release build — clean, and exactly on a `vX.Y.Z` tag — shows only
 `recon 0.1.0`. So does a build with no git, which also has no `checkout:`
@@ -270,13 +274,19 @@ The stamp changes at the next `cargo build` after an edit, a commit, a
 checkout, a `git add` or a new tag. A `cargo build` with no changes stays
 instant.
 
-The last line says whether this build carries the on-device model: `on`
-for a `--features foundation-models` build on Apple-silicon macOS, `off`
-for every other build. The provider backend is not in this line: a build
-with `--features llm-providers` has its request line when `config.toml`
-names a server in its `[model]` table. With `foundation-models: on` and no
+The `foundation-models:` line says whether this build carries the on-device
+model: `on` for a `--features foundation-models` build on Apple-silicon
+macOS, `off` for every other build. With `foundation-models: on` and no
 request line, the on-device model is not ready: turn on Apple Intelligence,
 or wait for the model to download.
+
+The `model:` line is the provider backend, and only a `--features
+llm-providers` build prints it: `model: openai protocol at <base_url>,
+asking for <model>` when `config.toml` names a server in its `[model]`
+table, `model: none` when it does not, and the load error when the file
+cannot be read — `--version` is the command to reach for when recon refuses
+your config, so it never stops on it. It reads the file `-c` names, like
+the running app. With `model: none`, the filter editor has no request line.
 
 ---
 
