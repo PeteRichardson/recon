@@ -39,3 +39,16 @@ syntax that is fast to type.
   have a profile or a filter with those names. `NAME:LIST` already starts
   from none, and `@all` cannot be a name.
 - **`*` for all.** Rejected: zsh globs it, so it needs quotes.
+
+## Amendment: `@none` (#726, 2026-12-12)
+
+`@none` is an item that turns every filter of the set off at its place in
+the list. `NAME:@none` is the set on with no filter on, and gives no
+warning, which a list that starts with `-@all` does. `+NAME:@none,x` turns
+on only `x`, whatever the earlier `--set` flags gave the set.
+
+This is not the rejected reserved name `None`: a `@` at the start already
+marks an item that no profile or filter can have, so the loader refuses
+`@none` as a name, as it does `@all`. `-@none` turns nothing off, so it is
+refused as an item that names nothing. An empty list, `NAME:`, stays
+refused: it is often a value that a script did not fill in.

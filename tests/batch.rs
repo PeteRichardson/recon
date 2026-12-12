@@ -425,6 +425,47 @@ fn set_with_plus_changes_what_an_earlier_set_gave() {
     }
 }
 
+/// #726: `@none` turns every filter of the set off, also the ones an
+/// earlier `--set` gave with `+`, and the items after it apply as usual.
+/// It gives no warning, as a list that starts with `-` does. With no
+/// filter on, nothing hides, so every line goes out.
+#[test]
+fn set_at_none_turns_every_filter_off_with_no_warning() {
+    let dir = fixture("set_at_none");
+    let home = config_home(&dir);
+    let a = dir.join("a.log");
+    fs::write(&a, "hit\nother\nmiss\n").expect("write");
+    let stdin = format!("{}\n", a.display());
+
+    for (second, expected) in [
+        ("+Bugs:@none,other", "other\n"),
+        ("Bugs:@none", "hit\nother\nmiss\n"),
+    ] {
+        let out = recon(
+            &home,
+            &[
+                "--emit",
+                "lines",
+                "--files-from",
+                "-",
+                "--set",
+                "Bugs:only_hit,other",
+                "--set",
+                second,
+            ],
+            stdin.as_bytes(),
+        );
+
+        assert_eq!(text(&out.stdout), expected, "{second}");
+        assert!(
+            !text(&out.stderr).contains("warning"),
+            "{second}: {}",
+            text(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(0), "{second}");
+    }
+}
+
 /// #625: the built-in set was `definitions`. A file that still names it is
 /// refused, and the message gives the new name, not a repair that makes
 /// `definitions` an ordinary set.

@@ -45,7 +45,8 @@ the set are off.
 `:set +DeployLogs:-timeouts` starts from the filters that the pane shows now
 for the set, and turns `timeouts` off. Without the `+`, the list starts with
 all filters of the set off. The items apply from left to right: `-` before
-an item turns its filters off, and `@all` is every filter of the set.
+an item turns its filters off, `@all` is every filter of the set, and
+`@none` turns every filter of the set off.
 
 `:unlist DeployLogs` unlists the set, as `--unlist` does. `:unlist @all`
 unlists every set at one time, as `--clear` does at startup. The set you build

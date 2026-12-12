@@ -572,7 +572,8 @@ pub struct Config {
     /// from left to right: a profile turns on its members, a filter name
     /// turns on that filter, and `-` before an item turns its filters off
     /// (`+` before an item only marks it as one that turns on). `@all` is
-    /// every filter of the set. `+NAME:LIST` starts from the state the
+    /// every filter of the set, and `@none` turns every filter off, so
+    /// `+NAME:@none` clears the set. `+NAME:LIST` starts from the state the
     /// earlier `--set` flags gave the set instead, and for one set without
     /// `+`, the last `--set` wins. A filter with no `name` in its file can be
     /// reached only through a profile or `@all`.

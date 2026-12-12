@@ -264,9 +264,16 @@ pub fn unknown_item<'a>(
     filter_names: &[String],
     items: &'a [String],
 ) -> Option<&'a String> {
-    items
-        .iter()
-        .find(|item| item_filters(profiles, filter_names, &[], signed(item).1).is_none())
+    items.iter().find(|item| {
+        !clears(item) && item_filters(profiles, filter_names, &[], signed(item).1).is_none()
+    })
+}
+
+/// Whether `item` is [`NONE_ITEM`], which turns every filter off (#726).
+/// Only as an item that turns on: `-@none` would turn off nothing, so it is
+/// left to be refused as an item that names nothing.
+fn clears(item: &str) -> bool {
+    signed(item) == (true, NONE_ITEM)
 }
 
 /// The filters `--set NAME:LIST` turns on (#441, #538): from `start`, each
@@ -281,6 +288,10 @@ fn list_members(
 ) -> Result<Vec<String>, String> {
     let mut members = start;
     for item in items {
+        if clears(item) {
+            members.clear();
+            continue;
+        }
         let (on, name) = signed(item);
         let named = item_filters(profiles, filter_names, all, name).ok_or_else(|| item.clone())?;
         members.retain(|member| !named.contains(member));
@@ -295,6 +306,11 @@ fn list_members(
 /// loader refuses it as a profile or filter name. Every set at once is
 /// [`ALL_SETS`].
 pub const ALL_ITEM: &str = "@all";
+
+/// The `--set` item that turns every filter of the set off (#726), so
+/// `--set NAME:@none` is the set on with no filter on. The loader refuses it
+/// as a profile or filter name, as it does [`ALL_ITEM`].
+pub const NONE_ITEM: &str = "@none";
 
 /// The `unlist` argument for every known set (#563), as `--clear` is at
 /// startup. The loader refuses a set name that starts with `@`, so no file
@@ -1273,6 +1289,21 @@ mod tests {
             .expect("known items");
 
         assert_eq!(enabled_names(&set), ["x", "z"]);
+    }
+
+    /// `@none` turns every filter of the set off at its place in the list,
+    /// and the items after it apply as usual (#726).
+    #[test]
+    fn enable_named_turns_every_filter_off_for_at_none() {
+        let mut set = ActiveFilters::with_sets(None, &[loaded("a", 50, false, &["x", "y"])]);
+
+        set.enable_named("a", Some(&items(&["@none"])))
+            .expect("known item");
+        assert!(enabled_names(&set).is_empty(), "{:?}", enabled_names(&set));
+
+        set.enable_named("a", Some(&items(&["@all", "@none", "y"])))
+            .expect("known items");
+        assert_eq!(enabled_names(&set), ["y"]);
     }
 
     fn spec(text: &str) -> SetSpec {
