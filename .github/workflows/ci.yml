@@ -75,30 +75,6 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-  # The foundation-models feature, type-checked on a macOS runner (#392,
-  # decided 2026-09-29, option 1): the only code that uses the fm-rs API
-  # (pre-1.0, "0.3") lives behind this feature, and nothing checked it.
-  # The runner carries the Xcode Swift compiler fm-rs's build script needs.
-  #
-  # Fallback, per the decision: if this runner cannot build fm-rs, drop the
-  # job and keep only the --locked flags above, with a comment here saying
-  # that CI does not verify the feature build, and why.
-  foundation-models:
-    name: foundation-models feature (macOS)
-    runs-on: macos-26
-
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Clippy
-        run: cargo clippy --features foundation-models --all-targets --locked -- -D warnings
-
   # The Gen 2 generation feature, built on Linux (#694). The `llm-providers`
   # feature has no target gates, so its code should build and pass on every
   # platform, and this job is the standing proof of that claim (design §5,
@@ -106,8 +82,7 @@ jobs:
   # code could rot unnoticed (#392). It builds the feature only: the macOS
   # job above stays the one that checks the whole app, and widening the
   # supported-platform claim for recon itself is a separate decision this job
-  # does not make. The `foundation-models` feature stays a macOS-only
-  # experiment and is not built here.
+  # does not make.
   llm-providers:
     name: llm-providers feature (Linux)
     runs-on: ubuntu-latest

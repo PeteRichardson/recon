@@ -220,11 +220,6 @@ Anthropic endpoint.
 cargo build --release --features llm-providers
 ```
 
-A `--features foundation-models` build asks Apple's on-device model instead
-— the older backend, on macOS 27 on Apple silicon with Apple Intelligence
-on. It needs Xcode's Swift compiler; on any other system it builds and
-does nothing. `recon --version` says which build you have.
-
 ### Install to your PATH
 
 ```sh
@@ -245,7 +240,6 @@ recon --version
 recon 0.1.0+5.g1a2b3c4.dirty (my-branch)
 checkout: /Users/me/projects/recon
 built: 2026-10-13T11:32:07-07:00
-foundation-models: off
 model: openai protocol at http://localhost:8000/v1, asking for qwen-test
 ```
 
@@ -273,12 +267,6 @@ time tells them apart.
 The stamp changes at the next `cargo build` after an edit, a commit, a
 checkout, a `git add` or a new tag. A `cargo build` with no changes stays
 instant.
-
-The `foundation-models:` line says whether this build carries the on-device
-model: `on` for a `--features foundation-models` build on Apple-silicon
-macOS, `off` for every other build. With `foundation-models: on` and no
-request line, the on-device model is not ready: turn on Apple Intelligence,
-or wait for the model to download.
 
 The `model:` line is the provider backend, and only a `--features
 llm-providers` build prints it: `model: openai protocol at <base_url>,
@@ -1709,11 +1697,7 @@ Phrase marks last only while the editor is open; `Enter` does not keep
 them as examples. A drag over a phrase mark replaces it.
 
 Without the feature, or without the `[model]` table, there is no request
-line, no error, and everything else in the editor works as before. A
-`--features foundation-models` build on Apple silicon asks Apple's
-on-device model instead of a provider — the older backend this feature
-replaced. recon asks whether that model is ready each time the editor
-opens, and `recon --version` says `foundation-models: on` or `off`.
+line, no error, and everything else in the editor works as before.
 
 ##### Generated filters
 

@@ -43,12 +43,11 @@ fn version_says_which_model_it_will_ask() {
     let out = recon(&home, &["--version"]);
     assert!(out.status.success(), "--version failed: {:?}", out.stderr);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(text.contains("foundation-models:"), "{text}");
     if cfg!(feature = "llm-providers") {
         assert!(text.contains("model: none"), "{text}");
     } else {
-        // A build without the provider has no model line: its
-        // `foundation-models:` line already names its backend.
+        // A build without the provider has no model line: it has no
+        // request line at all.
         assert!(!text.lines().any(|l| l.starts_with("model:")), "{text}");
     }
 }

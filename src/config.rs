@@ -45,41 +45,20 @@ const CONFIG_FILE: &str = "config.toml";
 /// `src/stamp.rs` for the format.
 pub(crate) const VERSION: &str = env!("RECON_VERSION");
 
-/// What `recon --version` prints after the name: the `-V` line, the
-/// `checkout:` and `built:` lines of the build stamp (#337), and whether this
-/// build can ask Foundation Models for a pattern (#331, #319). The filter
-/// editor has no request line both in a build without it and on a Mac whose
-/// model is not ready, so this is the way to tell the two apart.
+/// What `recon --version` prints after the name: the `-V` line, and the
+/// `checkout:` and `built:` lines of the build stamp (#337).
 ///
-/// The provider backend is not in these lines: [`long_version_with_model`]
-/// puts the `[model]` table under them (#695).
-///
-/// `on` under the same `cfg` that gives `generate::system` a model.
-#[cfg(all(
-    feature = "foundation-models",
-    target_os = "macos",
-    target_arch = "aarch64"
-))]
-pub(crate) const LONG_VERSION: &str = concat!(
-    include_str!(concat!(env!("OUT_DIR"), "/long_version.txt")),
-    "\nfoundation-models: on"
-);
-#[cfg(not(all(
-    feature = "foundation-models",
-    target_os = "macos",
-    target_arch = "aarch64"
-)))]
-pub(crate) const LONG_VERSION: &str = concat!(
-    include_str!(concat!(env!("OUT_DIR"), "/long_version.txt")),
-    "\nfoundation-models: off"
-);
+/// The model is not in these lines: [`long_version_with_model`] puts the
+/// `[model]` table under them (#695), because which server recon asks is a
+/// fact about the configuration and not about the build.
+pub(crate) const LONG_VERSION: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/long_version.txt"));
 
 /// The whole `--version` answer, model line included (#695): the build
 /// lines, then what the `[model]` table names — the protocol, the server,
 /// and the model — because the active backend is a fact about the
 /// configuration, and the static line could not say it. A build without the
-/// provider feature has no model line: its `foundation-models:` line
-/// already names its backend.
+/// provider feature has no model line: it has no request line at all.
 pub(crate) fn long_version_with_model() -> String {
     #[cfg(feature = "llm-providers")]
     {
@@ -2677,7 +2656,7 @@ mod tests {
     }
 
     /// `-V` is the build stamp (#337), and `--version` adds the `built:`
-    /// line and says whether this build has Foundation Models (#331).
+    /// line.
     ///
     /// The stamp depends on where the test runs, so this checks its shape
     /// only. CI makes a shallow clone with no tags and a detached `HEAD`, so
@@ -2685,15 +2664,6 @@ mod tests {
     /// the exact format.
     #[test]
     fn version_shows_the_build_stamp() {
-        let expected = if cfg!(all(
-            feature = "foundation-models",
-            target_os = "macos",
-            target_arch = "aarch64"
-        )) {
-            "on"
-        } else {
-            "off"
-        };
         let short = parse_clean(["recon", "-V"])
             .expect_err("-V exits")
             .to_string();
@@ -2711,10 +2681,6 @@ mod tests {
         assert!(
             lines.iter().any(|line| line.starts_with("built: ")),
             "no built: line in {long:?}"
-        );
-        assert_eq!(
-            lines.last(),
-            Some(&format!("foundation-models: {expected}").as_str())
         );
     }
 
