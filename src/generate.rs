@@ -2,10 +2,10 @@
 //! request line, answered by a language model on a worker thread.
 //!
 //! The model is behind the `Model` trait, so the editor does not know which
-//! model it talks to. `system` gives Apple's Foundation Models when recon is
-//! built with the `foundation-models` feature on an Apple-silicon Mac, and
-//! nothing on every other build: the editor then has no request line, and
-//! everything else in it works as before.
+//! model it talks to. `system` gives the provider the `[model]` table names in
+//! a build with the `llm-providers` feature, and nothing on every other build:
+//! the editor then has no request line, and everything else in it works as
+//! before.
 //!
 //! What the model receives is the fixed `INSTRUCTIONS` — or, for an
 //! advanced filter, `ADVANCED_INSTRUCTIONS` (#474) — and the text
@@ -190,10 +190,8 @@ pub trait Model: Send + Sync {
 }
 
 /// The model this build has, or `None` when it has none. `model` is the
-/// `[model]` table when the config has one (#692): with the provider
-/// feature, the table is the opt-in — no table, no model, because the
-/// provider feature excludes the on-device module from the build. Without
-/// it, the on-device model answers as before.
+/// `[model]` table when the config has one (#692): the table is the opt-in —
+/// no table, no model, and the editor has no request line.
 #[must_use]
 pub fn system(model: Option<&crate::config::ModelConfig>) -> Option<Arc<dyn Model>> {
     // The Gen 2 provider (#692): the table resolves into the provider's
@@ -204,26 +202,12 @@ pub fn system(model: Option<&crate::config::ModelConfig>) -> Option<Arc<dyn Mode
             providers::ProviderSettings::from_config(config),
         )) as Arc<dyn Model>
     });
-    // No provider in the build: the on-device model, as before.
+    // No provider in the build: no model, and the editor has no request
+    // line.
     #[cfg(not(feature = "llm-providers"))]
     {
         let _ = model;
-        #[cfg(all(
-            feature = "foundation-models",
-            target_os = "macos",
-            target_arch = "aarch64"
-        ))]
-        {
-            foundation::FoundationModel::new().map(|model| Arc::new(model) as Arc<dyn Model>)
-        }
-        #[cfg(not(all(
-            feature = "foundation-models",
-            target_os = "macos",
-            target_arch = "aarch64"
-        )))]
-        {
-            None
-        }
+        None
     }
 }
 
@@ -1819,70 +1803,6 @@ fn section(text: &mut String, heading: &str, lines: &[&str]) {
     text.push('\n');
 }
 
-#[cfg(all(
-    feature = "foundation-models",
-    not(feature = "llm-providers"),
-    target_os = "macos",
-    target_arch = "aarch64"
-))]
-mod foundation {
-    use super::{Cancel, Candidate, Model, PROMPT_INSTRUCTIONS};
-    use fm_rs::{GenerationOptions, Session, SystemLanguageModel};
-
-    /// Apple's on-device model, through `fm-rs`.
-    pub(super) struct FoundationModel(SystemLanguageModel);
-
-    impl FoundationModel {
-        /// `None` on a macOS too old to have the framework.
-        pub(super) fn new() -> Option<Self> {
-            SystemLanguageModel::new().ok().map(Self)
-        }
-    }
-
-    impl Model for FoundationModel {
-        fn available(&self) -> bool {
-            self.0.is_available()
-        }
-
-        fn generate(
-            &self,
-            instructions: &str,
-            text: &str,
-            cancel: &Cancel,
-        ) -> Result<Candidate, String> {
-            super::parse_answer(&self.respond(instructions, text, cancel)?)
-        }
-
-        fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
-            super::parse_prompt(&self.respond(PROMPT_INSTRUCTIONS, text, cancel)?)
-        }
-    }
-
-    impl FoundationModel {
-        /// The model's answer to `text` under `instructions`.
-        fn respond(
-            &self,
-            instructions: &str,
-            text: &str,
-            cancel: &Cancel,
-        ) -> Result<String, String> {
-            // A new session for each request: the request text carries all
-            // the context, and a session's cancel handle stops whatever the
-            // session runs, so one per request cannot stop a later one.
-            let session =
-                Session::with_instructions(&self.0, instructions).map_err(|e| e.to_string())?;
-            let handle = session.cancellation_handle();
-            if !cancel.on_cancel(move || handle.cancel()) {
-                return Err("cancelled".to_string());
-            }
-            let answer = session
-                .respond(text, &GenerationOptions::default())
-                .map_err(|e| e.to_string())?;
-            Ok(answer.content().to_string())
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2338,20 +2258,7 @@ mod tests {
 /// - `bench_oracle_475` checks the patterns a strong model should write,
 ///   with no model at all: it shows whether the cases are winnable from
 ///   the information the model gets.
-/// - `bench_wide_475` (Gen 1, `foundation-models` builds only) ran the
-///   whole set under three conditions — the baseline, phrase marks on, and
-///   an explicit temperature of 1.0 — the measurements that decided Gen 2.
-#[cfg(all(
-    test,
-    any(
-        feature = "llm-providers",
-        all(
-            feature = "foundation-models",
-            target_os = "macos",
-            target_arch = "aarch64"
-        )
-    )
-))]
+#[cfg(all(test, feature = "llm-providers"))]
 mod live_bench {
     use super::*;
     use crate::filter::DEFAULT_STEP_LIMIT;
@@ -2658,130 +2565,5 @@ mod live_bench {
             println!("[{name}] {pattern:?}: {}", check_pattern(case, pattern));
         }
         println!("===========================================\n");
-    }
-
-    /// Gen 1's wide bench, kept for its measurements: the three conditions
-    /// that decided Gen 2 (design §1). The temperature condition needs an
-    /// fm-rs model of its own, so the whole bench stays a `foundation-models`
-    /// experiment on Apple silicon.
-    #[cfg(all(
-        feature = "foundation-models",
-        target_os = "macos",
-        target_arch = "aarch64"
-    ))]
-    mod gen1 {
-        use super::*;
-        use fm_rs::{GenerationOptions, Session, SystemLanguageModel};
-
-        /// The model with one knob set: fm-rs under explicit generation
-        /// options, where `system()` uses the framework defaults.
-        struct TempModel {
-            model: SystemLanguageModel,
-            options: GenerationOptions,
-        }
-
-        impl TempModel {
-            fn new(temperature: f64) -> Option<Self> {
-                let model = SystemLanguageModel::new().ok()?;
-                let options = GenerationOptions::builder()
-                    .temperature(temperature)
-                    .build();
-                Some(Self { model, options })
-            }
-
-            fn respond(
-                &self,
-                instructions: &str,
-                text: &str,
-                cancel: &Cancel,
-            ) -> Result<String, String> {
-                let session = Session::with_instructions(&self.model, instructions)
-                    .map_err(|e| e.to_string())?;
-                let handle = session.cancellation_handle();
-                if !cancel.on_cancel(move || handle.cancel()) {
-                    return Err("cancelled".to_string());
-                }
-                let answer = session
-                    .respond(text, &self.options)
-                    .map_err(|e| e.to_string())?;
-                Ok(answer.content().to_string())
-            }
-        }
-
-        impl Model for TempModel {
-            fn available(&self) -> bool {
-                self.model.is_available()
-            }
-
-            fn generate(
-                &self,
-                instructions: &str,
-                text: &str,
-                cancel: &Cancel,
-            ) -> Result<Candidate, String> {
-                super::super::parse_answer(&self.respond(instructions, text, cancel)?)
-            }
-
-            fn consolidate(&self, text: &str, cancel: &Cancel) -> Result<String, String> {
-                super::super::parse_prompt(&self.respond(
-                    super::super::PROMPT_INSTRUCTIONS,
-                    text,
-                    cancel,
-                )?)
-            }
-        }
-
-        #[test]
-        #[ignore = "live bench for #475: reads logs from a fixed volume"]
-        fn bench_wide_475() {
-            let base = system(Some(&bench_model_config())).expect("a model on this build");
-            assert!(base.available(), "the model says it is not available");
-            let temp: Arc<dyn Model> = Arc::new(TempModel::new(1.0).expect("a model"));
-
-            let mut results: Vec<(&'static str, &'static str, String)> = Vec::new();
-            for (condition, model, use_phrases, all) in [
-                ("baseline", &base, false, true),
-                ("phrases", &base, true, true),
-                ("temp1.0", &temp, false, false),
-            ] {
-                for case in case_set() {
-                    if !all && !matches!(case.name, "A" | "C" | "D" | "F") {
-                        continue;
-                    }
-                    let verdict = run_case(model, &case, use_phrases);
-                    println!("[{condition}][{}] {}", case.name, verdict);
-                    results.push((case.name, condition, verdict));
-                }
-            }
-
-            println!("\n================ summary ================");
-            for condition in ["baseline", "phrases", "temp1.0"] {
-                let rows: Vec<&(&'static str, &'static str, String)> =
-                    results.iter().filter(|r| r.1 == condition).collect();
-                let mark = |verdict: &str| {
-                    if verdict.starts_with("PASS-USEFUL") {
-                        "U"
-                    } else if verdict.starts_with("PASS-WEAK") {
-                        "W"
-                    } else {
-                        "F"
-                    }
-                };
-                let useful = rows.iter().filter(|r| mark(&r.2) == "U").count();
-                let weak = rows.iter().filter(|r| mark(&r.2) == "W").count();
-                let names: Vec<String> = rows
-                    .iter()
-                    .map(|r| format!("{}:{}", r.0, mark(&r.2)))
-                    .collect();
-                println!(
-                    "{condition}: {} useful, {weak} weak, {} failed, of {} [{}]",
-                    useful,
-                    rows.len() - useful - weak,
-                    rows.len(),
-                    names.join(" ")
-                );
-            }
-            println!("=========================================\n");
-        }
     }
 }
