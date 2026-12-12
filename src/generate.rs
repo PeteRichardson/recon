@@ -331,6 +331,17 @@ mod providers {
         }
     }
 
+    /// The model id to ask, from a server's model list: the first listed
+    /// one. Pure. Both protocols answer `{"data": [{"id": ...}]}`; #693
+    /// confirmed that against the live Anthropic service and not only from
+    /// the documentation.
+    fn parse_model_list(reply: &serde_json::Value) -> Result<String, String> {
+        reply["data"][0]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "the server lists no model".to_string())
+    }
+
     /// The server's error message, from the two error shapes. Pure.
     fn parse_error(reply: &serde_json::Value) -> String {
         reply["error"]["message"]
@@ -561,10 +572,7 @@ raise timeout_s in [model] if the server needs longer",
                 })?
                 .into_json()
                 .map_err(|e| format!("the model list was not JSON: {e}"))?;
-            let id = reply["data"][0]["id"]
-                .as_str()
-                .ok_or("the server lists no model")?
-                .to_string();
+            let id = parse_model_list(&reply)?;
             *cache = Some(id.clone());
             Ok(id)
         }
@@ -645,6 +653,25 @@ raise timeout_s in [model] if the server needs longer",
             ProviderModel::new(ProviderSettings::from_config(&config))
         }
 
+        /// What the stub server saw on the wire (#693): the request head,
+        /// so a test can check the protocol's auth where the request leaves,
+        /// and the body. A `GET` carries no body, so it records `Null`.
+        struct Recorded {
+            head: String,
+            body: serde_json::Value,
+        }
+
+        impl Recorded {
+            /// One request header's value, matched without regard to case,
+            /// as HTTP matches it.
+            fn header(&self, name: &str) -> Option<&str> {
+                self.head.lines().skip(1).find_map(|line| {
+                    let (sent, value) = line.split_once(':')?;
+                    sent.eq_ignore_ascii_case(name).then(|| value.trim())
+                })
+            }
+        }
+
         /// A one-shot HTTP server on a local port (#695): it takes one
         /// connection, waits `delay`, keeps the request it is sent, and
         /// answers `response`. It gives the tests a server real enough for
@@ -653,7 +680,7 @@ raise timeout_s in [model] if the server needs longer",
         fn stub_server(
             delay: Duration,
             response: serde_json::Value,
-        ) -> (String, std::thread::JoinHandle<serde_json::Value>) {
+        ) -> (String, std::thread::JoinHandle<Recorded>) {
             use std::io::{Read as _, Write as _};
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
             let port = listener.local_addr().expect("port").port();
@@ -678,8 +705,12 @@ raise timeout_s in [model] if the server needs longer",
                     .unwrap_or(0);
                 let mut body = vec![0u8; length];
                 socket.read_exact(&mut body).expect("read body");
-                let request: serde_json::Value =
-                    serde_json::from_slice(&body).expect("the request is JSON");
+                let payload = if body.is_empty() {
+                    // A GET: the request is its head alone (#693).
+                    serde_json::Value::Null
+                } else {
+                    serde_json::from_slice(&body).expect("the request is JSON")
+                };
                 let answer = response.to_string();
                 let out = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
@@ -687,7 +718,10 @@ raise timeout_s in [model] if the server needs longer",
                 );
                 let _ = socket.write_all(out.as_bytes());
                 let _ = socket.flush();
-                request
+                Recorded {
+                    head,
+                    body: payload,
+                }
             });
             (format!("http://127.0.0.1:{port}/v1"), handle)
         }
@@ -709,7 +743,7 @@ raise timeout_s in [model] if the server needs longer",
                 )
                 .expect("the consolidation");
             assert_eq!(prompt, "the timeout errors");
-            let request = server.join().expect("the server");
+            let request = server.join().expect("the server").body;
             assert_eq!(request["messages"][0]["role"], "system");
             assert_eq!(request["messages"][0]["content"], PROMPT_INSTRUCTIONS);
             assert_eq!(
@@ -747,7 +781,7 @@ raise timeout_s in [model] if the server needs longer",
                 )
                 .expect("the consolidation");
             assert_eq!(prompt, "the timeout errors");
-            let request = server.join().expect("the server");
+            let request = server.join().expect("the server").body;
             assert_eq!(request["system"], PROMPT_INSTRUCTIONS);
             assert_eq!(request["max_tokens"], MAX_TOKENS);
             assert_eq!(
@@ -960,6 +994,121 @@ raise timeout_s in [model] if the server needs longer",
                 "error": {"type": "authentication_error", "message": "bad key"}
             });
             assert_eq!(parse_error(&anthropic), "bad key");
+        }
+
+        // #693: the three `the_live_*` shapes below are the live service's
+        // own, captured from a real key rather than read from the
+        // documentation. The mapping was written against the documented
+        // protocol; these pin it to what the service sent, which is the part
+        // no document can promise.
+
+        /// The answer arrives with a thinking block first — empty here, and
+        /// carrying a `signature` when it is not — and only the text block is
+        /// the answer. The signature is cut short: its length is not the
+        /// point, its presence is.
+        #[test]
+        fn the_live_answer_shape_is_the_text_block_behind_the_thinking_block() {
+            let reply = serde_json::json!({
+                "id": "msg_01Ccaptured",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-5-5",
+                "content": [
+                    {"type": "thinking", "thinking": "", "signature": "CAQSoggKEAgUGAI4AUI"},
+                    {"type": "text",
+                     "text": "the error lines\nThis is the exact phrase you asked me to repeat."}
+                ],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 37, "output_tokens": 194}
+            });
+            assert_eq!(
+                parse_content(Protocol::Anthropic, &reply).unwrap(),
+                "the error lines\nThis is the exact phrase you asked me to repeat."
+            );
+        }
+
+        /// #693: the live service's error, a `type: "error"` envelope around
+        /// the message: the editor shows what the user has to fix, which is
+        /// `invalid x-api-key` and not the envelope.
+        #[test]
+        fn the_live_error_shape_is_the_message_inside_the_envelope() {
+            let reply = serde_json::json!({
+                "type": "error",
+                "error": {"type": "authentication_error", "message": "invalid x-api-key"},
+                "request_id": "req_01Ccaptured"
+            });
+            assert_eq!(parse_error(&reply), "invalid x-api-key");
+        }
+
+        /// #693: the live model list, `data[].id` with the entries the
+        /// service really sends. The first listed model is the one a table
+        /// with no `model` asks for.
+        #[test]
+        fn the_live_model_list_is_the_first_listed_model() {
+            let list = serde_json::json!({
+                "data": [
+                    {"type": "model", "id": "claude-fable-5-2",
+                     "display_name": "Claude Fable 5.2", "lifecycle": "active"},
+                    {"type": "model", "id": "claude-haiku-5-5"}
+                ],
+                "has_more": true,
+                "first_id": "claude-fable-5-2",
+                "last_id": "claude-haiku-5-5"
+            });
+            assert_eq!(parse_model_list(&list).unwrap(), "claude-fable-5-2");
+        }
+
+        /// #693: a list with no model in it is an error that says so, for
+        /// every shape an empty answer arrives in.
+        #[test]
+        fn a_model_list_with_no_model_is_an_error() {
+            for list in [
+                serde_json::json!({"data": []}),
+                serde_json::json!({"data": [{"type": "model"}]}),
+                serde_json::json!({}),
+            ] {
+                let error = parse_model_list(&list).expect_err("the list had no model");
+                assert_eq!(error, "the server lists no model");
+            }
+        }
+
+        /// #693: discovery, on the wire. The live service answers
+        /// `{base}/models` and refuses it without both `x-api-key` and
+        /// `anthropic-version` — the answer request is not the only request
+        /// that carries the protocol's auth — and the request is checked
+        /// where it leaves, not where it is built.
+        #[test]
+        fn the_anthropic_discovery_request_carries_the_protocols_auth() {
+            // A variable of its own, as the consolidation test's is, so no
+            // other test's key is in the way.
+            unsafe { std::env::set_var("RECON_TEST_ANTHROPIC_KEY_693", "test-key") };
+            let config = crate::config::ModelConfig {
+                protocol: Some("anthropic".to_string()),
+                // An empty model id discovers, as an absent one does.
+                base_url: String::new(), // set below, once the port is known
+                model: Some(String::new()),
+                timeout_s: std::num::NonZeroU64::new(5),
+                api_key_env: Some("RECON_TEST_ANTHROPIC_KEY_693".to_string()),
+            };
+            let list = serde_json::json!({"data": [{"id": "claude-haiku-5-5"}]});
+            let (base_url, server) = stub_server(Duration::ZERO, list);
+            let config = crate::config::ModelConfig { base_url, ..config };
+            let model = ProviderModel::new(ProviderSettings::from_config(&config));
+            assert_eq!(
+                model.inner.model_id().expect("the discovery"),
+                "claude-haiku-5-5"
+            );
+            let recorded = server.join().expect("the server");
+            assert!(
+                recorded.head.starts_with("GET /v1/models"),
+                "the list was not asked for at the protocol's endpoint: {}",
+                recorded.head
+            );
+            assert_eq!(recorded.header("x-api-key"), Some("test-key"));
+            assert_eq!(
+                recorded.header("anthropic-version"),
+                Some(ANTHROPIC_VERSION)
+            );
         }
     }
 }

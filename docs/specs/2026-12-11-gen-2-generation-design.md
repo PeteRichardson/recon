@@ -175,6 +175,34 @@ case goes through the `Model` trait:
 3. CI builds `llm-providers` on Linux, which also proves the platform-
    neutral claim.
 
+### Run against the live Anthropic service (#693)
+
+Criterion 1, on the remote provider, with a real key: the seven cases three
+times each, 21 of 21 `PASS-USEFUL`, every case passing at its first try.
+`protocol = "anthropic"` against `https://api.anthropic.com/v1`, both with
+an explicit `model` and with an empty one, so the model-list discovery ran
+too. The consolidate-on-save step of criterion 2 answered over the same
+protocol. To repeat the run:
+
+```console
+RECON_BENCH_PROTOCOL=anthropic \
+RECON_BENCH_BASE_URL=https://api.anthropic.com/v1 \
+RECON_BENCH_MODEL=claude-haiku-5-5 \
+cargo test --features llm-providers --lib generate::live_bench::bench_stability_475 \
+  -- --ignored --nocapture
+```
+
+The three wire shapes the mapping depends on — the answer, the error, and
+the model list — were confirmed against the service rather than only
+against the documentation, and are captured as tests in
+`src/generate.rs` (`…_the_live_…`), so a change to the mapping cannot pass
+them by matching a hand-written guess. What the run confirmed, and needed
+no change: `GET {base}/models` answers `{"data": [{"id": …}]}` with the
+same `x-api-key` and `anthropic-version` auth as the answer request; the
+answer's `content` array leads with a `thinking` block and holds the answer
+in a `text` block; an error is a `type: "error"` envelope around
+`error.message`.
+
 ## 8. Docs
 
 The framing is a wholesale replacement, not a suspension note: the README
