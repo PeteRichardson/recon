@@ -331,6 +331,46 @@ mod providers {
         }
     }
 
+    /// The error an answer whose token budget ran out gets, or `None` when
+    /// the answer is whole (#715). Each protocol names that reason in its own
+    /// field: `max_tokens` for `Anthropic`, `length` for `OpenAI`.
+    ///
+    /// A cut-off answer is not a pattern, and reading its text says nothing
+    /// about it. Half a regex reaches the checks and is refused as though the
+    /// model had written it badly; a reasoning model that spends the whole
+    /// budget on thinking leaves no text at all, which read as "the answer had
+    /// no content" — a wire detail that names neither the cause nor the
+    /// budget, and gives the user nothing to act on.
+    ///
+    /// Only the `Anthropic` budget is recon's: that request sets
+    /// `max_tokens`, so the message names the number. The `OpenAI` request
+    /// sets none, so that limit is the server's own and the message says so
+    /// rather than quoting a budget recon never set.
+    ///
+    /// Both reasons were seen, not only read: `stop_reason: "max_tokens"` with
+    /// a thinking block and no text block, from the live service at a budget
+    /// too small for the answer, and `finish_reason: "length"` with a null
+    /// content and the whole completion spent on reasoning, from a local
+    /// `OpenAI`-protocol server. A whole answer sends `end_turn` / `stop`.
+    fn cut_off(protocol: Protocol, reply: &serde_json::Value) -> Option<String> {
+        match protocol {
+            Protocol::Anthropic => {
+                (reply["stop_reason"].as_str() == Some("max_tokens")).then(|| {
+                    format!(
+                        "the answer was cut off at the {MAX_TOKENS}-token limit: the model ran \
+                     out of room before it finished the pattern"
+                    )
+                })
+            }
+            Protocol::OpenAi => (reply["choices"][0]["finish_reason"].as_str() == Some("length"))
+                .then(|| {
+                    "the answer was cut off by the server's own token limit: the model ran \
+                     out of room before it finished the pattern"
+                        .to_string()
+                }),
+        }
+    }
+
     /// The model id to ask, from a server's model list: the first listed
     /// one. Pure. Both protocols answer `{"data": [{"id": ...}]}`; #693
     /// confirmed that against the live Anthropic service and not only from
@@ -612,6 +652,12 @@ raise timeout_s in [model] if the server needs longer",
             if reply.get("error").is_some() {
                 return Err(parse_error(&reply));
             }
+            // #715: before the text is read. A cut-off answer is refused whole,
+            // not shown for what its first line is worth: recon cannot tell
+            // where the cut fell, so a pattern that looks finished may not be.
+            if let Some(error) = cut_off(self.settings.protocol, &reply) {
+                return Err(error);
+            }
             parse_content(self.settings.protocol, &reply)
         }
     }
@@ -670,6 +716,21 @@ raise timeout_s in [model] if the server needs longer",
                     sent.eq_ignore_ascii_case(name).then(|| value.trim())
                 })
             }
+        }
+
+        /// The provider at `base_url` speaking the protocol `spelling` names,
+        /// in the `[model]` table's own words, with the key in the variable
+        /// `key_env` names (#715). A model id is set, so no discovery call
+        /// runs.
+        fn model_speaking(spelling: &str, key_env: &str, base_url: &str) -> ProviderModel {
+            let config = crate::config::ModelConfig {
+                protocol: Some(spelling.to_string()),
+                base_url: base_url.to_string(),
+                model: Some("m".to_string()),
+                timeout_s: std::num::NonZeroU64::new(5),
+                api_key_env: Some(key_env.to_string()),
+            };
+            ProviderModel::new(ProviderSettings::from_config(&config))
         }
 
         /// A one-shot HTTP server on a local port (#695): it takes one
@@ -994,6 +1055,128 @@ raise timeout_s in [model] if the server needs longer",
                 "error": {"type": "authentication_error", "message": "bad key"}
             });
             assert_eq!(parse_error(&anthropic), "bad key");
+        }
+
+        /// #715: a whole answer is left alone, on both protocols. The reason
+        /// each protocol gives for an answer it finished — `end_turn` for
+        /// `Anthropic`, `stop` for `OpenAI` — is not the reason a budget ran
+        /// out, and a server that sends no reason at all is not one that said
+        /// so either.
+        #[test]
+        fn a_whole_answer_is_not_cut_off() {
+            let whole = [
+                (
+                    Protocol::Anthropic,
+                    serde_json::json!({"stop_reason": "end_turn", "content": []}),
+                ),
+                (Protocol::Anthropic, serde_json::json!({"content": []})),
+                (
+                    Protocol::OpenAi,
+                    serde_json::json!({"choices": [{"finish_reason": "stop"}]}),
+                ),
+                (Protocol::OpenAi, serde_json::json!({"choices": []})),
+            ];
+            for (protocol, reply) in whole {
+                assert_eq!(
+                    cut_off(protocol, &reply),
+                    None,
+                    "a whole answer was called cut off: {reply}"
+                );
+            }
+        }
+
+        /// #715: the two protocols do not share a spelling for the same
+        /// fact, so each reads its own field and nothing else. The other
+        /// protocol's reason, sitting in the same answer, means nothing here:
+        /// `finish_reason: "length"` is not `Anthropic`'s `max_tokens`, and
+        /// `stop_reason: "max_tokens"` is not `OpenAI`'s `length`.
+        #[test]
+        fn each_protocol_reads_its_own_stop_reason() {
+            let anthropic = serde_json::json!({
+                "stop_reason": "end_turn",
+                "choices": [{"finish_reason": "length"}]
+            });
+            assert_eq!(
+                cut_off(Protocol::Anthropic, &anthropic),
+                None,
+                "Anthropic read the OpenAI reason"
+            );
+            let openai = serde_json::json!({
+                "stop_reason": "max_tokens",
+                "choices": [{"finish_reason": "stop"}]
+            });
+            assert_eq!(
+                cut_off(Protocol::OpenAi, &openai),
+                None,
+                "OpenAI read the Anthropic reason"
+            );
+        }
+
+        /// #715, on the wire, with the reply a real OpenAI-protocol server
+        /// sent when its budget ran out: `finish_reason: "length"`, and the
+        /// whole completion spent on reasoning, so `content` is null. The
+        /// answer used to read "the answer had no content" — a wire detail
+        /// that says nothing about the budget, and gives nothing to act on.
+        #[test]
+        fn an_openai_answer_that_ran_out_of_tokens_is_refused_with_the_reason() {
+            let reply = serde_json::json!({
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {"content": null, "reasoning_content": "The user's"}
+                }],
+                "usage": {
+                    "completion_tokens": 3,
+                    "completion_tokens_details": {"reasoning_tokens": 3}
+                }
+            });
+            let (base_url, _server) = stub_server(Duration::ZERO, reply);
+            let model = model_speaking("openai", "RECON_TEST_KEY_THAT_IS_NOT_SET", &base_url);
+            let error = model
+                .generate("instructions", "the request", &Cancel::default())
+                .expect_err("a cut-off answer was shown as a pattern");
+            assert!(
+                error.contains("cut off"),
+                "the error does not say the answer was cut off: {error}"
+            );
+            assert!(
+                error.contains("token"),
+                "the error does not name what ran out: {error}"
+            );
+            assert!(
+                !error.contains("no content"),
+                "the error still reports the wire detail: {error}"
+            );
+        }
+
+        /// #715, on the wire, with the reply the live service sent at a budget
+        /// too small for the answer: `stop_reason: "max_tokens"`, and thinking
+        /// tokens are all that is left of it — no text block at all. The same
+        /// refusal, naming the budget, which on this protocol is recon's own.
+        #[test]
+        fn an_anthropic_answer_that_ran_out_of_tokens_is_refused_with_the_reason() {
+            // The protocol asks for a key: a variable of its own, as the
+            // consolidation test's is.
+            let key_env = "RECON_TEST_ANTHROPIC_KEY_715";
+            unsafe { std::env::set_var(key_env, "test-key") };
+            let reply = serde_json::json!({
+                "type": "message",
+                "content": [{"type": "thinking", "thinking": "The user wants "}],
+                "stop_reason": "max_tokens",
+                "usage": {"input_tokens": 40, "output_tokens": 1024}
+            });
+            let (base_url, _server) = stub_server(Duration::ZERO, reply);
+            let model = model_speaking("anthropic", key_env, &base_url);
+            let error = model
+                .generate("instructions", "the request", &Cancel::default())
+                .expect_err("a cut-off answer was shown as a pattern");
+            assert!(
+                error.contains("cut off"),
+                "the error does not say the answer was cut off: {error}"
+            );
+            assert!(
+                error.contains(&MAX_TOKENS.to_string()),
+                "the error does not name the budget: {error}"
+            );
         }
 
         // #693: the three `the_live_*` shapes below are the live service's
