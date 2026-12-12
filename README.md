@@ -1512,6 +1512,13 @@ must-not-match line still shows its matches in reverse video, so you can see
 what the pattern matched by mistake. The status row adds the number of
 failed checks to the count: `312 of 50,000 lines match · 1 check fails`.
 
+The status row also warns when the pattern matches your marked lines and no
+other line: `1 of 4 lines match · 0 checks fail · matches only your 1 marked
+line (1 of 4)`. It warns and does not refuse: one line can be the evidence
+you wanted, so the pattern stays available. Read the warning as the sign that
+the pattern is a marked line copied as it is — it matches nothing else in the
+file, and it passes every check anyway.
+
 If you open the editor from the file view (`f` pressed there), the file
 view's cursor line is already marked must-match, unless an example already
 marks it, or the line holds a carriage return and could never be an
