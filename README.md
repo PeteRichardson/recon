@@ -210,21 +210,16 @@ cargo build --release
 # Binary: ./target/release/recon
 ```
 
-To let the filter editor write patterns with a language model you name,
-build with the `llm-providers` feature and add a `[model]` table to
-`config.toml` (see [A pattern from a request](#a-pattern-from-a-request)).
-It works on every OS: any OpenAI-compatible server, local or cloud, or any
-Anthropic endpoint.
-
-```sh
-cargo build --release --features llm-providers
-```
+To let the filter editor write patterns with a language model you name, add
+a `[model]` table to `config.toml` (see
+[A pattern from a request](#a-pattern-from-a-request)). The request line is
+in every build, and works on every OS: any OpenAI-compatible server, local
+or cloud, or any Anthropic endpoint.
 
 ### Install to your PATH
 
 ```sh
 cargo install --locked --path .
-cargo install --locked --path . --features llm-providers        # with a configured model
 ```
 
 `--locked` builds with the versions in `Cargo.lock`, the versions CI tests.
@@ -245,8 +240,7 @@ model: openai protocol at http://localhost:8000/v1, asking for qwen-test
 
 The first line is the build stamp. `recon -V` prints it alone, and the
 keymap overlay (`?`) shows the build lines at the bottom. The `model:` line
-comes after them, in a build with the `llm-providers` feature, and names
-what `--version` would ask: see below the table.
+comes after them and names what `--version` would ask: see below the table.
 
 | Part | Meaning |
 |---|---|
@@ -256,7 +250,7 @@ what `--version` would ask: see below the table.
 | `(my-branch)` | The branch, or `(detached)` |
 | `checkout:` | The directory the build came from |
 | `built:` | Local time of the last real rebuild |
-| `model:` | What the filter editor would ask, in a `llm-providers` build: the protocol, the server, and the model — or `none`, with no `[model]` table |
+| `model:` | What the filter editor would ask: the protocol, the server, and the model — or `none`, with no `[model]` table |
 
 A release build — clean, and exactly on a `vX.Y.Z` tag — shows only
 `recon 0.1.0`. So does a build with no git, which also has no `checkout:`
@@ -268,9 +262,9 @@ The stamp changes at the next `cargo build` after an edit, a commit, a
 checkout, a `git add` or a new tag. A `cargo build` with no changes stays
 instant.
 
-The `model:` line is the provider backend, and only a `--features
-llm-providers` build prints it: `model: openai protocol at <base_url>,
-asking for <model>` when `config.toml` names a server in its `[model]`
+The `model:` line is the provider backend:
+`model: openai protocol at <base_url>, asking for <model>` when
+`config.toml` names a server in its `[model]`
 table, `model: none` when it does not, and the load error when the file
 cannot be read — `--version` is the command to reach for when recon refuses
 your config, so it never stops on it. It reads the file `-c` names, like
@@ -1598,10 +1592,8 @@ editor's.
 
 ##### A pattern from a request
 
-A recon built with the `llm-providers` feature (see
-[From source](#from-source)) can write the pattern for you, with a language
-model you name. Add a `[model]` table to `config.toml` — recon never writes
-it:
+The filter editor can write the pattern for you, with a language model you
+name. Add a `[model]` table to `config.toml` — recon never writes it:
 
 ```toml
 [model]
@@ -1696,8 +1688,8 @@ failed checks. `=` on a line removes its line mark and its phrase marks.
 Phrase marks last only while the editor is open; `Enter` does not keep
 them as examples. A drag over a phrase mark replaces it.
 
-Without the feature, or without the `[model]` table, there is no request
-line, no error, and everything else in the editor works as before.
+Without a `[model]` table there is no request line, no error, and
+everything else in the editor works as before.
 
 ##### Generated filters
 

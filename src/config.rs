@@ -51,8 +51,7 @@ pub(crate) const VERSION: &str = env!("RECON_VERSION");
 /// The model is not in these lines: [`long_version_with_model`] puts the
 /// `[model]` table under them (#695), because which server recon asks is a
 /// fact about the configuration and not about the build.
-pub(crate) const LONG_VERSION: &str =
-    include_str!(concat!(env!("OUT_DIR"), "/long_version.txt"));
+pub(crate) const LONG_VERSION: &str = include_str!(concat!(env!("OUT_DIR"), "/long_version.txt"));
 
 /// The whole `--version` answer, model line included (#695): the build
 /// lines, then what the `[model]` table names — the protocol, the server,

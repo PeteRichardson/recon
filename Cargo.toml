@@ -245,12 +245,19 @@ csv = "1.4.0"
 # Pattern generation in the filter editor (#319). One backend: an LLM server
 # the user names in the `[model]` table, spoken to over the network. No
 # dependency on any platform, and no target gates.
+#
+# `llm-providers` is a default feature (#721): an ordinary `cargo build` has
+# the request line, and a build with no `[model]` table has no request line
+# and no error, so the default costs a user who never configures a model
+# nothing. What it costs is ureq's TLS stack (rustls, ring, webpki-roots) in
+# every build — decided and accepted on 2026-12-12. The feature stays
+# nameable, so `--no-default-features` is still the TLS-free build, and CI
+# builds it so the escape cannot rot.
 [features]
+default = ["llm-providers"]
 # The Gen 2 generation feature (#475): LLM providers behind the filter
-# editor's request line, over the OpenAI and Anthropic protocols. The user
-# names the server in the [model] table (#692), and the key stays in the
-# environment, in the variable api_key_env names. Not a default feature:
-# a build without it has no request line.
+# editor's request line, over the OpenAI and Anthropic protocols. The key
+# stays in the environment, in the variable api_key_env names (#692).
 llm-providers = ["dep:ureq", "dep:serde_json"]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
