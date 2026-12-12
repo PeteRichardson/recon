@@ -251,9 +251,10 @@ csv = "1.4.0"
 [features]
 foundation-models = ["dep:fm-rs"]
 # The Gen 2 generation feature (#475): LLM providers behind the filter
-# editor's request line, over the OpenAI and Anthropic protocols, with
-# hardcoded configuration in src/generate.rs until the [model] table
-# lands. Experimental until the docs describe it.
+# editor's request line, over the OpenAI and Anthropic protocols. The user
+# names the server in the [model] table (#692), and the key stays in the
+# environment, in the variable api_key_env names. Not a default feature:
+# a build without it has no request line.
 llm-providers = ["dep:ureq", "dep:serde_json"]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
