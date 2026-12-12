@@ -1073,7 +1073,9 @@ startup, and the message lists the set's profiles and its named filters.
 The items apply from left to right, and `-` before an item turns its
 filters off: `--set WiFi_debug:default,-retry` is the `default` profile
 without `retry`, and `--set WiFi_debug:@all,-retry` is every filter but
-`retry`. `-` before a profile turns off all its members. A `+` before an
+`retry`. `@none` turns every filter of the set off: `--set
++WiFi_debug:@none,retry` turns on only `retry`, whatever the earlier
+`--set` flags gave the set. `-` before a profile turns off all its members. A `+` before an
 item only marks it as one that turns on, so `+-x` reaches a filter named
 `-x`. `+` before the set's name keeps the state that the earlier `--set`
 flags gave the set, and changes it: `--set WiFi_debug:triage --set
@@ -1083,7 +1085,7 @@ and has no `+` changes nothing, so recon shows a startup warning that names
 the two forms you probably meant. A set name cannot start with `+` or `@`: `+`
 would read as a change after `--set`, and a `@` at the start is kept for
 `@all` — every set after `unlist`, and every filter of a set after
-`set NAME:`. No profile or filter can be named `@all` either. `--hide`
+`set NAME:`. No profile or filter can be named `@all` or `@none` either. `--hide`
 alongside it starts the session in hide mode. A
 set without a `default` profile comes on with every filter off, exactly as
 `Enter` on its header would leave it — give it a `default` if it is meant to

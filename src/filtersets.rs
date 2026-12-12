@@ -14,7 +14,7 @@
 
 use crate::config::parse_colour;
 use crate::filter::{
-    ALL_ITEM, Engine, Example, LoadedFilter, LoadedSet, Neighbor, Predicate, Sense,
+    ALL_ITEM, Engine, Example, LoadedFilter, LoadedSet, NONE_ITEM, Neighbor, Predicate, Sense,
 };
 use crate::syntax::Kind;
 use crate::views::command::Commands;
@@ -576,10 +576,12 @@ fn check_item_names(set: &LoadedSet) -> Result<(), String> {
         ));
     }
     let filters = set.item_filter_names();
-    if set.profiles.contains_key(ALL_ITEM) || filters.iter().any(|name| name == ALL_ITEM) {
-        return Err(format!(
-            "{ALL_ITEM:?} is the item for every filter in `--set`; rename the profile or filter"
-        ));
+    for (item, what) in [(ALL_ITEM, "every filter"), (NONE_ITEM, "no filter")] {
+        if set.profiles.contains_key(item) || filters.iter().any(|name| name == item) {
+            return Err(format!(
+                "{item:?} is the item for {what} in `--set`; rename the profile or filter"
+            ));
+        }
     }
     let clashes: Vec<String> = set
         .profiles
@@ -1405,6 +1407,25 @@ mod tests {
         let message = rejected("[sets.a]\n[[sets.a.filters]]\nname = '@all'\npattern = 'x'\n");
         assert!(
             message.contains("\"@all\" is the item for every filter"),
+            "{message}"
+        );
+    }
+
+    /// `@none` is the item that turns every filter off (#726), so no
+    /// profile or filter can have that name.
+    #[test]
+    fn an_at_none_profile_or_filter_name_is_rejected() {
+        let message = rejected(
+            "[sets.a]\n[sets.a.profiles]\n'@none' = ['x']\n[[sets.a.filters]]\nname = 'x'\npattern = 'x'\n",
+        );
+        assert!(
+            message.contains("\"@none\" is the item for no filter"),
+            "{message}"
+        );
+
+        let message = rejected("[sets.a]\n[[sets.a.filters]]\nname = '@none'\npattern = 'x'\n");
+        assert!(
+            message.contains("\"@none\" is the item for no filter"),
             "{message}"
         );
     }

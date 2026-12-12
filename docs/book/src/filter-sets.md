@@ -54,7 +54,8 @@ filter names applies from left to right, and `-` turns an item off:
 `--set NAME:default,-noise` is the `default` profile without `noise`, and
 `--set NAME:@all,-noise` is every filter but `noise`. `--set +NAME:ITEMS`
 changes the state that an earlier `--set` gave the set, and does not replace
-it. `--unlist NAME` removes a set from the filter pane. `--clear` removes
+it. `@none` turns every filter of the set off, so `--set +NAME:@none` clears
+what the earlier `--set` flags gave the set. `--unlist NAME` removes a set from the filter pane. `--clear` removes
 every set before `--set` runs, so `--clear --set NAME` lists only `NAME`;
 `RECON_CLEAR=true` does the same. While recon runs, `:unlist @all` removes
 every set the same way; see [the command palette](palette.md). The same

@@ -25,7 +25,7 @@ pub use reference::{Broken, Expander};
 pub use require::{RequireError, label};
 pub use sets::{
     ALL_ITEM, ALL_SETS, CODE_DESCRIPTION, CODE_SET, EnableError, FilterSet, LoadedFilter,
-    LoadedSet, Origin, SetSpec, is_builtin_name, retired_name_hint, unknown_item,
+    LoadedSet, NONE_ITEM, Origin, SetSpec, is_builtin_name, retired_name_hint, unknown_item,
     write_retired_hint,
 };
 
