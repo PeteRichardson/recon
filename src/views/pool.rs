@@ -121,6 +121,9 @@ pub(crate) struct Pool {
     shared: Arc<Shared>,
     answers: Receiver<Answer>,
     sender: Sender<Answer>,
+    /// No worker could start (#667): each request runs on the caller's
+    /// thread instead, and nothing is prefetched.
+    inline: bool,
 }
 
 /// How many view jobs run at one time: two cores less than the machine
@@ -151,22 +154,52 @@ impl Pool {
             }),
             answers,
             sender,
+            inline: false,
         }
     }
 
     fn start(&mut self, workers: usize) {
-        self.shared.lock().workers += workers;
+        self.start_with(workers, spawn);
+    }
+
+    fn start_with(&mut self, workers: usize, spawn: Spawn) {
+        let mut started = 0;
         for index in 0..workers {
             let shared = Arc::clone(&self.shared);
             let sender = self.sender.clone();
-            let spawned = std::thread::Builder::new()
-                .name(format!("recon-view-{index}"))
-                .spawn(move || work(&shared, &sender));
-            if let Err(err) = spawned {
-                log::warn!("cannot start a view worker: {err}");
+            match spawn(
+                format!("recon-view-{index}"),
+                Box::new(move || work(&shared, &sender)),
+            ) {
+                Ok(()) => started += 1,
+                Err(err) => log::warn!("cannot start a view worker: {err}"),
             }
         }
+        let mut queue = self.shared.lock();
+        queue.workers += started;
+        if queue.workers == 0 {
+            log::warn!("no view worker started; views load on the main thread");
+            self.inline = true;
+        }
     }
+
+    /// Run `request` on this thread and queue its answer.
+    fn run_here(&self, request: Request) {
+        let done = (self.shared.runner)(&request.job, &self.shared.cache);
+        // The receiver is `self.answers`, so the send cannot fail.
+        let _ = self.sender.send(Answer {
+            generation: request.generation,
+            done,
+        });
+    }
+}
+
+/// Starts a thread called `name` that runs `body`. Only tests replace it,
+/// with one that fails.
+type Spawn = fn(String, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn(name: String, body: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name).spawn(body).map(drop)
 }
 
 /// One worker: the request first, then prefetch, until the pool goes.
@@ -209,11 +242,18 @@ fn work(shared: &Shared, answers: &Sender<Answer>) {
 
 impl Executor for Pool {
     fn submit(&mut self, request: Request) {
+        if self.inline {
+            self.run_here(request);
+            return;
+        }
         self.shared.lock().current = Some(request);
         self.shared.ready.notify_one();
     }
 
     fn prefetch(&mut self, jobs: Vec<Job>) {
+        if self.inline {
+            return;
+        }
         self.shared.lock().prefetch = jobs.into();
         self.shared.ready.notify_all();
     }
@@ -344,6 +384,24 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("an answer");
         assert_eq!(answer.generation, 2);
+    }
+
+    /// No thread can start (#667): the request runs on the caller's thread,
+    /// so the file on screen still loads.
+    #[test]
+    fn with_no_worker_the_request_runs_on_the_callers_thread() {
+        let (mut pool, log) = recording();
+        pool.start_with(2, |_, _| Err(std::io::Error::other("no threads left")));
+        pool.submit(Request {
+            generation: 3,
+            job: job("on-screen"),
+        });
+
+        assert_eq!(*log.lock().unwrap(), paths(&["on-screen"]));
+        let answer = pool
+            .recv_timeout(Duration::from_millis(1))
+            .expect("an answer");
+        assert_eq!(answer.generation, 3);
     }
 
     #[test]
