@@ -403,8 +403,13 @@ Options:
           `autoload` in `filters.toml`, so a run starts from no sets and adds
           what it wants [env: RECON_CLEAR]
       --hide
-          Start in hide mode: only matching lines and files. Batch mode always
-          hides, so there it changes nothing
+          Start in hide mode: only matching lines and files. Batch mode hides
+          unless `--no-hide`, so there it changes nothing
+      --no-hide
+          Do not hide. In batch mode, `--emit files` writes every readable input
+          and `--emit lines` every line, as if no filter were on, so you can see
+          what a run reads. The filters are still loaded and checked. The TUI
+          starts in dim mode anyway, so there it changes nothing
       --hide-pane <PANES>
           Panes to hide at startup, comma-separated: `explorer`, `view`,
           `filters`. Replaces `[layout] hide_panes` in `config.toml`. At least
@@ -3236,7 +3241,13 @@ filters keep, and the files they select. There is no grey on stdout and no
 `u` to press, so dim mode would only hide the matches among the rest. `--hide`
 is still accepted, so scripts that pass it keep working, but it changes
 nothing here (#511, ADR 0009). There is no `--dim`: to emit what the
-excludes leave, enable no include filters. An unknown set, profile or
+excludes leave, enable no include filters.
+
+**`--no-hide`** turns hiding off for one run (#724): `--emit files` lists
+every readable input and `--emit lines` writes every line, as if no filter
+were on. Add it to a command whose answer you do not expect, to see whether
+the run reads the files you think it reads. The filters are still loaded
+and checked, and the summary ends in `no hide`, not `hide mode`. An unknown set, profile or
 filter name is refused before anything is read, and the error lists the names the set
 files define, with the built-in `code` set named apart. So is
 `--set` or `--list` together with `--unlist` on the same set.

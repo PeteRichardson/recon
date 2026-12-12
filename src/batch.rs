@@ -81,19 +81,33 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         return Err(eyre!("batch mode needs --emit"));
     };
     let filters = filters_for(startup)?;
+    // Built and checked first, so a broken filter still stops the run; then
+    // set aside, as nothing is hidden (#724).
+    let filters = if config.no_hide {
+        ActiveFilters::new()
+    } else {
+        filters
+    };
+    let summarize = |exit| {
+        if config.no_hide {
+            without_hiding(exit)
+        } else {
+            exit
+        }
+    };
     // Before any input is read, as the filters are: an unknown view or one
     // this run cannot read stops it here (#651).
     let view = config.view_choice(&startup.table, true)?;
     // `check_flags` has refused `-` with any `--emit` but `lines`. Stdin
     // is always followed, so `--follow` changes nothing here.
     if config.path_is_stdin() {
-        return Ok(collect_stdin(
+        return Ok(summarize(collect_stdin(
             io::BufReader::new(io::stdin()),
             &filters,
             config.line_numbers,
             out,
             &mut io::stderr(),
-        ));
+        )));
     }
     let path = Path::new(config.path_or_current_dir());
     // `--emit cwd` needs no list, so it never reads one (#353).
@@ -113,7 +127,8 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
                 std::thread::sleep(crate::follow::INTERVAL);
                 !stop.load(std::sync::atomic::Ordering::Relaxed)
             },
-        );
+        )
+        .map(summarize);
     }
     let reading = Reading {
         table: Arc::clone(&startup.table),
@@ -124,7 +139,7 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         view,
         fail_fast: config.fail_fast(),
     };
-    Ok(collect(
+    Ok(summarize(collect(
         what,
         &inputs,
         &reading,
@@ -132,7 +147,20 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         config.line_numbers,
         out,
         &mut io::stderr(),
-    ))
+    )))
+}
+
+/// `exit` with its summary saying that nothing was hidden (#724): `no
+/// hide` in place of the `hide mode` that `lines_summary` and
+/// `collect_files` end with, and no `no filter`, since the filters were set
+/// aside, not missing. `--emit cwd`'s summary names no mode and is kept.
+fn without_hiding(mut exit: Exit) -> Exit {
+    if let Exit::Streamed { summary, .. } = &mut exit
+        && let Some(end) = summary.find(", hide mode")
+    {
+        summary.replace_range(end.., ", no hide");
+    }
+    exit
 }
 
 /// The startup filter set: the loaded sets with the startup set flags

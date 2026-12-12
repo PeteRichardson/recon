@@ -37,6 +37,20 @@ matches only` (#511).
 This reverses decision 5 for `--hide` only. `--set` and `-q` still mean the
 same on both paths.
 
+## Amendment: `--no-hide` (#724, 2026-12-12)
+
+A batch run that gives an unexpected answer gave no way to see what it
+read: was it the correct directory, the correct files? `--no-hide` turns
+hiding off for one run. `--emit files` lists every readable input and
+`--emit lines` writes every line, as if no filter were on. The filters are
+still built and checked first, so a broken filter or an unknown set still
+stops the run. The summary ends in `no hide` and drops `no filter`, so the
+output is not taken for a filtered answer. `--hide` with `--no-hide` is
+refused. In the TUI the flag changes nothing: it starts in dim mode anyway.
+
+This is not the `--dim` that is rejected below. `--no-hide` does not apply
+the excludes; it is a check of the input, not a different filter result.
+
 ## Considered options
 
 - **Keep dim mode as the batch default.** Rejected: on stdout, dim mode

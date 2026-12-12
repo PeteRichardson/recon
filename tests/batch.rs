@@ -1343,3 +1343,138 @@ fn follow_refuses_a_directory() {
         text(&out.stderr)
     );
 }
+
+/// #724: `--no-hide` turns batch mode's hiding off, so `--emit files` over
+/// a directory lists every readable file in it, matched or not — a check
+/// that a failing command reads the directory you think it does. The
+/// summary says hiding was off, so the list is not taken for an answer.
+#[test]
+fn no_hide_files_lists_every_file_in_the_directory() {
+    let dir = fixture("no_hide_files");
+    let home = config_home(&dir);
+    let logs = dir.join("logs");
+    fs::create_dir_all(&logs).expect("create logs dir");
+    fs::write(logs.join("a.log"), "hit\n").expect("write");
+    fs::write(logs.join("b.log"), "miss\n").expect("write");
+    let path = logs.to_str().expect("utf-8 path");
+
+    let out = recon(
+        &home,
+        &[
+            "--emit",
+            "files",
+            "--set",
+            "Bugs:only_hit",
+            "--no-hide",
+            path,
+        ],
+        b"",
+    );
+
+    assert_eq!(
+        text(&out.stdout),
+        format!(
+            "{}\n{}\n",
+            logs.join("a.log").display(),
+            logs.join("b.log").display()
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(
+        text(&out.stderr),
+        format!("recon: emitted 2 files from {path}, no hide\n")
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// #724: `--no-hide` with `--emit lines` writes every line of the file,
+/// matched or not, and the summary says hiding was off.
+#[test]
+fn no_hide_lines_writes_every_line() {
+    let dir = fixture("no_hide_lines");
+    let home = config_home(&dir);
+    let log = dir.join("server.log");
+    fs::write(&log, "hit\nmiss\nhit again\n").expect("write");
+    let path = log.to_str().expect("utf-8 path");
+
+    let out = recon(
+        &home,
+        &[
+            "--emit",
+            "lines",
+            "--set",
+            "Bugs:only_hit",
+            "--no-hide",
+            path,
+        ],
+        b"",
+    );
+
+    assert_eq!(text(&out.stdout), "hit\nmiss\nhit again\n");
+    assert_eq!(
+        text(&out.stderr),
+        "recon: emitted 3 lines of server.log, no hide\n"
+    );
+    assert_eq!(out.status.code(), Some(0));
+}
+
+/// #724: the filters are still loaded under `--no-hide`, so a set that
+/// does not exist stops the run as it does without the flag.
+#[test]
+fn no_hide_still_refuses_an_unknown_set() {
+    let dir = fixture("no_hide_unknown_set");
+    let home = config_home(&dir);
+    let log = dir.join("server.log");
+    fs::write(&log, "hit\n").expect("write");
+    let path = log.to_str().expect("utf-8 path");
+
+    let out = recon(
+        &home,
+        &["--emit", "lines", "--set", "Nope", "--no-hide", path],
+        b"",
+    );
+
+    assert_eq!(text(&out.stdout), "");
+    assert_ne!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+/// #724: `--hide` and `--no-hide` ask for opposite things, so both
+/// together are refused.
+#[test]
+fn hide_and_no_hide_together_are_refused() {
+    let dir = fixture("hide_and_no_hide");
+    let home = config_home(&dir);
+    let log = dir.join("server.log");
+    fs::write(&log, "hit\n").expect("write");
+    let path = log.to_str().expect("utf-8 path");
+
+    let out = recon(
+        &home,
+        &["--emit", "lines", "--hide", "--no-hide", path],
+        b"",
+    );
+
+    assert_eq!(text(&out.stdout), "");
+    assert!(
+        text(&out.stderr).contains("cannot be used with"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_ne!(out.status.code(), Some(0));
+}
+
+/// #724: `--emit cwd` hides nothing, so `--no-hide` leaves its output and
+/// its summary as they are.
+#[test]
+fn no_hide_leaves_cwd_as_it_is() {
+    let dir = fixture("no_hide_cwd");
+    let home = config_home(&dir);
+    let path = dir.to_str().expect("utf-8 path");
+
+    let out = recon(&home, &["--emit", "cwd", "--no-hide", path], b"");
+
+    assert_eq!(text(&out.stdout), format!("{path}\n"));
+    assert_eq!(text(&out.stderr), format!("recon: emitted {path}\n"));
+    assert_eq!(out.status.code(), Some(0));
+}

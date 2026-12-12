@@ -21,7 +21,7 @@ recon draws its window on stderr, so stdout is free for a result. With
 The display mode decides the result. Dim mode prints each line or file;
 hide mode prints only the matches. The output cannot show which mode was
 on, so recon always prints a summary line to stderr that names the mode and
-the counts. Batch mode always prints in hide mode.
+the counts. Batch mode prints in hide mode unless you give `--no-hide`.
 
 ## Batch mode
 
@@ -38,6 +38,17 @@ Batch mode always uses hide mode: it prints only the matching lines, or only
 the matching files. In batch mode there is no grey and no `u` key, so dim
 mode would hide the matches among the other lines. `--hide` is still
 accepted, but in batch mode it does nothing.
+
+To turn hiding off, add `--no-hide` to the command. Then `--emit files`
+prints every readable file and `--emit lines` prints every line, as if no
+filter were on. Use it when a command gives an answer that you do not
+expect: it shows whether the command reads the files that you think it
+reads. The filters are still loaded, so an unknown set still stops the run.
+The summary ends in `no hide`:
+
+```sh
+recon -b --emit files --set BugFilters:Bug57 --no-hide logs/
+```
 
 Batch mode uses the same filter sets as the window. Thus you can make a set
 by experiment in the window, and then use it without change in a script or
