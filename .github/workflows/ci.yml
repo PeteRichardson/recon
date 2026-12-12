@@ -75,16 +75,15 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-  # The Gen 2 generation feature, built on Linux (#694). The `llm-providers`
-  # feature has no target gates, so its code should build and pass on every
-  # platform, and this job is the standing proof of that claim (design §5,
-  # §7) — the CI that never compiled a build feature is how Gen 1's provider
-  # code could rot unnoticed (#392). It builds the feature only: the macOS
-  # job above stays the one that checks the whole app, and widening the
-  # supported-platform claim for recon itself is a separate decision this job
-  # does not make.
-  llm-providers:
-    name: llm-providers feature (Linux)
+  # The request line, built without it (#694, #721). `llm-providers` is a
+  # default feature, so the macOS job above now compiles the provider path on
+  # every commit — which is the point: the CI that never compiled a build
+  # feature is how Gen 1's provider code could rot unnoticed (#392). What is
+  # left for this job is the build nobody else makes, `--no-default-features`,
+  # the TLS-free escape hatch. It stays built here so the escape hatch cannot
+  # rot either.
+  no-default-features:
+    name: --no-default-features (Linux)
     runs-on: ubuntu-latest
 
     steps:
@@ -99,7 +98,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --features llm-providers --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --features llm-providers --locked
+        run: cargo test --workspace --no-default-features --locked
