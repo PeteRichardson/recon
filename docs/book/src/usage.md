@@ -62,7 +62,13 @@ Options:
           and no effect on the view or on `--emit`. Repeatable
       --hide
           Start in hide mode: only matching lines and files. Batch mode
-          always hides, so there it changes nothing
+          hides unless `--no-hide`, so there it changes nothing
+      --no-hide
+          Do not hide. In batch mode, `--emit files` writes every readable
+          input and `--emit lines` every line, as if no filter were on, so
+          you can see what a run reads. The filters are still loaded and
+          checked. The TUI starts in dim mode anyway, so there it changes
+          nothing
       --hide-pane <PANES>
           Panes to hide at startup, comma-separated: `explorer`, `view`,
           `filters`. Replaces `[layout] hide_panes` in `config.toml`. At

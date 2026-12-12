@@ -608,11 +608,18 @@ pub struct Config {
     #[arg(long, env = "RECON_CLEAR", hide_env_values = true)]
     pub clear: bool,
 
-    /// Start in hide mode: only matching lines and files. Batch mode always
-    /// hides, so there it changes nothing.
+    /// Start in hide mode: only matching lines and files. Batch mode hides
+    /// unless `--no-hide`, so there it changes nothing.
     // Accepted in batch mode so scripts that pass it keep working (#511).
     #[arg(long)]
     pub hide: bool,
+
+    /// Do not hide. In batch mode, `--emit files` writes every readable
+    /// input and `--emit lines` every line, as if no filter were on, so you
+    /// can see what a run reads. The filters are still loaded and checked.
+    /// The TUI starts in dim mode anyway, so there it changes nothing.
+    #[arg(long = "no-hide", conflicts_with = "hide")]
+    pub no_hide: bool,
 
     /// Panes to hide at startup, comma-separated: `explorer`, `view`,
     /// `filters`. Replaces `[layout] hide_panes` in `config.toml`. At least
