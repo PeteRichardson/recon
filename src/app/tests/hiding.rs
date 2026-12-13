@@ -509,3 +509,51 @@ fn a_peek_from_hide_mode_keeps_the_selection() {
     });
     assert_eq!(app.document.mode(), Mode::FilteredOnly, "sanity");
 }
+
+/// After `G` in hide mode over hits far apart (#376), one frame's parse
+/// budget cannot colour the whole window. The app says it owes another
+/// frame, so the loop draws again without a key, until every row has
+/// its colour.
+#[test]
+fn colour_the_budget_left_owed_asks_for_more_frames() {
+    let body: String = (0..40_000)
+        .map(|i| {
+            if i % 300 == 0 {
+                format!("fn hit{i}() {{}}\n")
+            } else {
+                format!("let plain{i} = {i};\n")
+            }
+        })
+        .collect();
+    // Three screens of a tall pane hold more rows than one budget pays for.
+    let area = Rect::new(0, 0, 120, 40);
+    // A `.rs` name, for a grammar: `app_over_file` writes `log.txt`.
+    let file = fixture_dir("syntax_owed").join("owed.rs");
+    fs::write(&file, &body).expect("write fixture");
+    let mut app = App::new(&Startup::from(Config {
+        path: Some(file.display().to_string()),
+        ..Config::default()
+    }));
+    key(&mut app, KeyCode::Char('f'));
+    // An exclude filter: the lines it keeps have no filter style of their
+    // own, so syntax colour is theirs to paint.
+    key(&mut app, KeyCode::Char('x'));
+    typed(&mut app, "^let");
+    key(&mut app, KeyCode::Enter);
+    frame_in(&mut app, area);
+    focus_file_view(&mut app);
+    key(&mut app, KeyCode::Char('G'));
+    frame_in(&mut app, area);
+    assert!(
+        view_lines(&app).len() > 64,
+        "test setup: the window is too small to overspend the budget"
+    );
+    assert!(app.colour_pending(), "the first frame leaves colour owed");
+
+    let mut frames = 1;
+    while app.colour_pending() {
+        frame_in(&mut app, area);
+        frames += 1;
+        assert!(frames < 10, "colour is never complete");
+    }
+}

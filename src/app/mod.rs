@@ -715,7 +715,7 @@ impl App<'_> {
                 // cannot land inside one.
                 self.report_status();
             }
-            dirty = self.handle_events()?;
+            dirty = self.handle_events()? || self.colour_pending();
         }
         Ok(())
     }
@@ -746,6 +746,13 @@ impl App<'_> {
             }
             _ => emit::Exit::Silent,
         }
+    }
+
+    /// Whether the file view still owes syntax colour that one frame's
+    /// budget could not pay for (#376). The loop draws again while this is
+    /// true, since nothing else would until the next key.
+    pub(crate) const fn colour_pending(&self) -> bool {
+        self.view.colour_pending()
     }
 
     const fn is_running(&self) -> bool {
