@@ -247,6 +247,9 @@ pub(crate) struct FileView<'a> {
     /// tests that prove a frame reuses them.
     #[cfg(test)]
     syntax_rows_built: usize,
+    /// Whether the last frame's parse budget left rows without colour
+    /// (#376). `App` draws again while this is true.
+    colour_pending: bool,
     /// How many grammar lookups `rebuild_highlighter` has made — one per
     /// call on text. For the test that proves `App::new` pays for one (#186).
     #[cfg(test)]
@@ -1385,7 +1388,8 @@ const SELECTION_PRIORITY: u8 = 2;
 /// on a large file can otherwise ask for a resync per row — see
 /// `Highlighter::ensure` — and this is what bounds that to one brief stall,
 /// with the rows past the budget coloured on the next frame instead of
-/// never rendered at all.
+/// never rendered at all. That frame comes without a key: `apply_syntax`
+/// says colour is still owed, and `App` draws again (#376).
 const SYNTAX_BUDGET: usize = 4096;
 
 impl FileView<'_> {
@@ -1421,7 +1425,12 @@ impl FileView<'_> {
     ///   selection is drawn as the same reversed bar, and a syntax span
     ///   starting inside it would punch a hole. `paint_selection` runs after
     ///   this and paints the bar.
-    fn apply_syntax(&mut self) {
+    ///
+    /// The budget goes to the rows on screen first (#376). The textarea
+    /// always scrolls to show the cursor, so every row on screen is within
+    /// `height` rows of it, whatever this frame's scroll turns out to be.
+    /// The slack above and below gets what is left.
+    fn apply_syntax(&mut self, height: u16) {
         self.textarea.clear_custom_highlight();
         let left_alone = self.left_alone();
         let Some(highlighter) = self.highlighter.as_mut() else {
@@ -1441,7 +1450,14 @@ impl FileView<'_> {
         }
         let mut budget = SYNTAX_BUDGET;
         let mut pushes: Vec<(usize, Span)> = Vec::new();
-        for (row, line) in self.textarea.lines().iter().enumerate() {
+        let cursor = self.textarea.cursor().0;
+        let height = usize::from(height);
+        let near = cursor.saturating_sub(height)..(cursor + height).min(rows);
+        let order = near
+            .clone()
+            .chain((0..rows).filter(|row| !near.contains(row)));
+        for row in order {
+            let line = &self.textarea.lines()[row];
             if left_alone.contains(row) {
                 continue;
             }
@@ -1451,6 +1467,7 @@ impl FileView<'_> {
                 // A row the budget refuses stays unbuilt, and is asked for
                 // again next frame.
                 if !highlighter.ensure(&self.source, source, &mut budget) {
+                    self.colour_pending = true;
                     continue;
                 }
                 let matches: Vec<(usize, usize)> = pattern
@@ -1510,6 +1527,13 @@ impl LeftAlone {
 }
 
 impl FileView<'_> {
+    /// Whether rows on this pane still wait for syntax colour that the
+    /// last frame's budget could not pay for (#376). Drawing is event
+    /// driven, so `App` asks this to draw again without a key.
+    pub(crate) const fn colour_pending(&self) -> bool {
+        self.colour_pending
+    }
+
     fn left_alone(&self) -> LeftAlone {
         LeftAlone {
             cursor: self.active.then(|| self.textarea.cursor().0),
@@ -1736,6 +1760,9 @@ impl Widget for &mut FileView<'_> {
         // Recorded for the *next* `apply_view`, which runs outside render and
         // has no area of its own to size a window against. See `last_height`.
         self.last_height = Some(area.height);
+        // Set again by `apply_syntax`, which a picture never reaches: a flag
+        // left from the text before it would draw frames with no end.
+        self.colour_pending = false;
         // The bar is a text-view fixture: rebuilt below for text, and left
         // nothing for a picture, so a click is never aimed at last view's bar.
         self.hbar = None;
@@ -1782,7 +1809,7 @@ impl Widget for &mut FileView<'_> {
         self.textarea.set_cursor_line_style(style);
         self.textarea
             .set_search_style(Style::default().fg(Color::Black).bg(Color::Yellow));
-        self.apply_syntax();
+        self.apply_syntax(area.height);
         self.apply_icons();
         self.paint_selection();
         // The map's columns are padding inside the border, so the text,
@@ -3949,6 +3976,39 @@ mod tests {
         view.set_line_numbers(vec![0]);
         let buf = buffer(&mut view);
         assert_eq!(fg_at(&buf, row_of(&buf, "fn a"), "n a"), Color::Reset);
+    }
+
+    /// A window of rows far apart in the source, with the cursor near its
+    /// end (#376): the parse budget goes to the rows on screen first, and the
+    /// view says that colour is still owed until every row has it.
+    #[test]
+    fn the_budget_colours_the_rows_on_screen_first() {
+        const SPACING: usize = 100;
+        const ROWS: usize = 200;
+        let body: Vec<String> = (0..ROWS * SPACING)
+            .map(|n| format!("fn a{n}() {{}}"))
+            .collect();
+        let mut view = coloured_view("syntax_budget_viewport.rs", &body.join("\n"));
+        let numbers: Vec<usize> = (0..ROWS).map(|row| row * SPACING).collect();
+        let window = numbers.iter().map(|&n| body[n].clone()).collect();
+        view.show_window(window, 0, ROWS - 10);
+        view.set_line_numbers(numbers);
+
+        let buf = buffer(&mut view);
+        let cursor = format!("fn a{}()", (ROWS - 10) * SPACING);
+        assert_eq!(fg_at(&buf, row_of(&buf, &cursor), "n a"), Color::Magenta);
+        assert!(
+            view.colour_pending(),
+            "rows above the screen are still plain"
+        );
+
+        let mut frames = 1;
+        while view.colour_pending() {
+            buffer(&mut view);
+            frames += 1;
+            assert!(frames < 10, "colour is never complete");
+        }
+        assert_eq!(view.syntax_rows_built, ROWS);
     }
 
     // ---- the per-row colour cache (#168) -----------------------------
