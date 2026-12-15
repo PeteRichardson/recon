@@ -410,9 +410,6 @@ raise timeout_s in [model] if the server needs longer",
     /// A 35B model on a busy machine can take minutes; the editor's own
     /// cancel is the user's stop, this is the floor under a wedged socket.
     const DEFAULT_TIMEOUT_SECS: u64 = 300;
-    /// The key for providers that need one: `Anthropic`, and some clouds
-    /// that speak the `OpenAI` protocol. A local server needs none.
-    const DEFAULT_API_KEY_ENV: &str = "RECON_LLM_API_KEY";
     const ANTHROPIC_VERSION: &str = "2023-06-01";
     /// The answer is a pattern line and one explanation line.
     const MAX_TOKENS: u32 = 1024;
@@ -460,7 +457,7 @@ raise timeout_s in [model] if the server needs longer",
                 api_key_env: config
                     .api_key_env
                     .clone()
-                    .unwrap_or_else(|| DEFAULT_API_KEY_ENV.to_string()),
+                    .unwrap_or_else(|| crate::config::DEFAULT_API_KEY_ENV.to_string()),
             }
         }
     }
