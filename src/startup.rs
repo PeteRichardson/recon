@@ -225,7 +225,7 @@ pub fn start() -> Result<Start> {
     // From here, an error that leaves the rest of the load intact goes into
     // `errors` and the load goes on, so that one run shows them all (#630).
     let loaded = crate::filtersets::load_file(
-        config.filter_path.as_deref(),
+        &config.path_entries,
         &config.filter_dirs,
         config.print_startup.is_some(),
     );
@@ -242,11 +242,8 @@ pub fn start() -> Result<Start> {
     // `config.toml`'s. A view no file defines, or an alias the palette
     // cannot run, refuses here, before the terminal is taken (#143). The
     // keymap below and the palette see the one merged list of aliases.
-    let config_file = config
-        .config_file_path()
-        .unwrap_or_else(|| "config.toml".into());
     let mut merged = crate::views::pack::merge_all(
-        &config_file,
+        &config.config_sources,
         &config.filetypes,
         &config.commands,
         &config.aliases,
@@ -262,12 +259,16 @@ pub fn start() -> Result<Start> {
     // (#627), so the map in force depends on the set files, and a set file
     // recon cannot read leaves no map in force to print.
     let (bindings, keymap_warnings, keymap_errors) = crate::keymap::config::build_all(
-        &overlay,
+        &overlay.keymap,
         &aliases,
         config.config_file_path(),
         config.warnings(),
     );
-    errors.extend(keymap_errors.iter().map(ToString::to_string));
+    errors.extend(
+        keymap_errors
+            .into_iter()
+            .map(|err| overlay.in_its_file(err).to_string()),
+    );
     // `--print-startup` shows what loaded with the errors, below.
     if !errors.is_empty() && config.print_startup.is_none() {
         return Err(LoadErrors(errors).into());
@@ -297,6 +298,7 @@ pub fn start() -> Result<Start> {
     warnings.extend(std::mem::take(&mut merged.warnings));
     warnings.extend(view_warnings);
     warnings.extend(config.set_hints());
+    warnings.extend(config.old_name_warnings());
 
     // Below `--print-keymap`'s return, with the whole merge in hand: the
     // report shows every source and every warning, so it prints them to
@@ -304,8 +306,9 @@ pub fn start() -> Result<Start> {
     if let Some(which) = config.print_startup {
         let home = std::env::var("HOME").ok();
         let report = crate::startup_report::Report {
-            config_file: &config_file,
-            filter_dirs: &loaded.dirs,
+            config_files: &config.config_files,
+            config_path: &config.path_entries,
+            keymap_sources: &overlay.sources,
             env: crate::config::recon_env(),
             read: &loaded.files,
             skipped: &loaded.skipped,

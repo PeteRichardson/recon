@@ -26,11 +26,20 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 /// The file, beside `config.toml`.
-const FILE: &str = "filters.toml";
+pub const FILE: &str = "filters.toml";
 
-/// The end of a set file's name in the config directory or a
-/// `RECON_FILTER_PATH` directory, beside a bare [`FILE`] (#46, #309).
+/// The end of a set file's name in a directory on the config path, beside
+/// a bare [`FILE`] (#46, #309, #730).
 const SUFFIX: &str = ".filters.toml";
+
+/// Whether a file named `name` is a set file: `filters.toml` or
+/// `<name>.filters.toml`. Not `*filters.toml`, which would take
+/// `oldfilters.toml` too; and not `.filters.toml`, which has no name and is a
+/// hidden file besides.
+#[must_use]
+pub fn is_set_file_name(name: &str) -> bool {
+    name == FILE || (name.len() > SUFFIX.len() && name.ends_with(SUFFIX))
+}
 
 /// A set's position in the pane when the file does not say. Lower is
 /// nearer the top; the scratch set is always first regardless.
@@ -162,7 +171,7 @@ pub enum Error {
         path: PathBuf,
         source: std::io::Error,
     },
-    /// A `RECON_FILTER_PATH` directory exists but could not be listed. A
+    /// A directory on the config path exists but could not be listed. A
     /// missing one is not an error and never reaches here.
     ReadDir {
         path: PathBuf,
@@ -868,52 +877,6 @@ fn literal_string(pattern: &str) -> Result<toml_edit::Item, String> {
         .expect("the snippet defines `pattern`"))
 }
 
-/// Where `filters.toml` lives: beside `config.toml`, by the same rules.
-/// Takes the environment as arguments for the reason `config_path_from`
-/// gives — tests must not set real variables.
-#[must_use]
-pub fn path_from(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    Some(crate::config::config_home_from(xdg_config_home, home)?.join(FILE))
-}
-
-/// Where recon looks for `filters.toml`, or `None` when the environment
-/// names no home to look in.
-#[must_use]
-pub fn path() -> Option<PathBuf> {
-    path_from(
-        std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
-        std::env::var("HOME").ok().as_deref(),
-    )
-}
-
-/// The directories `RECON_FILTER_PATH` names, in order (#46).
-///
-/// Takes the environment as arguments, as [`path_from`] does. An empty
-/// entry is skipped rather than read as the current directory, as `PATH`
-/// would: a repository's sets are read only when the user names its
-/// directory. A leading `~` is expanded against `home`, since a shell does
-/// not reliably expand one after a colon. A directory named twice is read
-/// once, at its first position.
-#[must_use]
-pub fn search_path_from(filter_path: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
-    let entries = filter_path
-        .map(|list| std::env::split_paths(list).collect::<Vec<_>>())
-        .unwrap_or_default();
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for dir in entries {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        let dir = crate::config::expand_tilde(&dir, home);
-        let key = dir_key(&dir, home);
-        if dirs.iter().any(|seen| dir_key(seen, home) == key) {
-            continue;
-        }
-        dirs.push(dir);
-    }
-    dirs
-}
-
 /// Which directory `dir` names: `~` expanded against `home`, then made
 /// absolute without a look at the disk, so `~/team/` and `~/team` are one
 /// directory, on the path and in `[filter_dirs]` alike.
@@ -956,7 +919,7 @@ pub fn set_files(
     crate::config::first_error(walk.files, walk.errors)
 }
 
-/// A file or directory on the filter path that recon did not read, and why
+/// A file or directory on the config path that recon did not read, and why
 /// (#628).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Skipped {
@@ -978,26 +941,43 @@ struct Walk {
 /// [`set_files`], and with `report` the set files and directories it
 /// passed over. Only `--print-startup` asks for those, so a normal start
 /// keeps no record of a file it does not read.
-fn walk(own: Option<PathBuf>, dirs: &[PathBuf], personal: &DirLists, report: bool) -> Walk {
+fn walk(own: Option<PathBuf>, path: &[PathBuf], personal: &DirLists, report: bool) -> Walk {
+    use crate::config_path::Entry;
     let mut skipped = Vec::new();
     let mut errors = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let mut add = |files: &mut Vec<PathBuf>, file: PathBuf| {
+        if seen.insert(crate::path::lexical_absolute(&file)) {
+            files.push(file);
+        }
+    };
+    // `own`'s directory is read where the path puts it, with `own` first;
+    // and first of all when the path does not name it.
     let own_dir = own.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-    let mut files: Vec<PathBuf> = own.into_iter().collect();
-    let mut seen: std::collections::HashSet<PathBuf> = files
-        .iter()
-        .map(|file| crate::path::lexical_absolute(file))
-        .collect();
-    for dir in own_dir.iter().chain(dirs) {
-        let personal = personal.get(&dir_key(dir, None));
-        match dir_set_files(dir, personal, report.then_some(&mut skipped)) {
-            Ok(found) => {
-                for file in found {
-                    if seen.insert(crate::path::lexical_absolute(&file)) {
-                        files.push(file);
-                    }
+    let named = |dir: &Path| crate::path::lexical_absolute(dir);
+    let mut entries: Vec<&Path> = path.iter().map(PathBuf::as_path).collect();
+    if let Some(dir) = &own_dir
+        && !entries.iter().any(|entry| named(entry) == named(dir))
+    {
+        entries.insert(0, dir);
+    }
+    for entry in entries {
+        match Entry::of(entry) {
+            Entry::Dir(dir) => {
+                if let (Some(own), Some(own_dir)) = (&own, &own_dir)
+                    && named(own_dir) == named(dir)
+                {
+                    add(&mut files, own.clone());
+                }
+                let personal = personal.get(&dir_key(dir, None));
+                match dir_set_files(dir, personal, report.then_some(&mut skipped)) {
+                    Ok(found) => found.into_iter().for_each(|file| add(&mut files, file)),
+                    Err(err) => errors.push(err),
                 }
             }
-            Err(err) => errors.push(err),
+            Entry::SetFile(file) => add(&mut files, file.to_path_buf()),
+            Entry::ConfigFile(_) => {}
         }
     }
     Walk {
@@ -1130,7 +1110,7 @@ fn dir_set_files(
         })?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name != FILE && !(name.len() > SUFFIX.len() && name.ends_with(SUFFIX)) {
+        if !is_set_file_name(name) {
             continue;
         }
         // Before the `stat` below: a file the lists do not select costs
@@ -1210,13 +1190,11 @@ pub struct Loaded {
     pub packs: Vec<Pack>,
     /// Each set file read, highest precedence first (#628).
     pub files: Vec<PathBuf>,
-    /// The directories of the filter path, in order (#628).
-    pub dirs: Vec<PathBuf>,
-    /// The set files and directories on the filter path not read, and why.
+    /// The set files and directories on the config path not read, and why.
     /// Empty unless [`load_file`] was asked to report them.
     pub skipped: Vec<Skipped>,
     /// Every file or directory recon could not read, in the order of the
-    /// filter path. Its sets and its pack are not in `sets` and `packs`;
+    /// config path. Its sets and its pack are not in `sets` and `packs`;
     /// the rest of the load goes on, so that one run shows every error
     /// (#630).
     pub errors: Vec<Error>,
@@ -1281,24 +1259,20 @@ fn load_all(files: &[PathBuf]) -> Loaded {
 }
 
 /// The file layer. Call before the terminal is initialised: an error in
-/// [`Loaded::errors`] refuses to start, for the reason `Config::load` gives. `filter_path` is
-/// `--filter-path` or `RECON_FILTER_PATH`, as clap resolved it; `personal`
-/// is `[filter_dirs]`, keyed as the file writes each directory. With
-/// `report`, [`Loaded::skipped`] lists what the walk passed over.
+/// [`Loaded::errors`] refuses to start, for the reason `Config::load` gives.
+/// `path` is the config path (#730), as [`crate::config::Config::load`]
+/// resolved it; `personal` is `[filter_dirs]`, keyed as the file writes each
+/// directory. With `report`, [`Loaded::skipped`] lists what the walk passed
+/// over.
 #[must_use]
-pub fn load_file(filter_path: Option<&str>, personal: &DirLists, report: bool) -> Loaded {
-    let own = path();
-    if own.is_none() {
-        log::debug!(target: crate::config::LOAD_LOG, "no config home ($XDG_CONFIG_HOME, $HOME unset); no filters.toml read");
-    }
+pub fn load_file(path: &[PathBuf], personal: &DirLists, report: bool) -> Loaded {
+    let own = crate::config_path::save_path(path);
     let home = std::env::var("HOME").ok();
-    let dirs = search_path_from(filter_path, home.as_deref());
-    let walk = walk(own, &dirs, &keyed(personal, home.as_deref()), report);
+    let walk = walk(own, path, &keyed(personal, home.as_deref()), report);
     let mut loaded = load_all(&walk.files);
     let mut errors = walk.errors;
     errors.append(&mut loaded.errors);
     Loaded {
-        dirs,
         skipped: walk.skipped,
         errors,
         ..loaded
@@ -2015,19 +1989,6 @@ pattern = 'plain'
     }
 
     #[test]
-    fn the_path_sits_beside_config_toml() {
-        assert_eq!(
-            path_from(Some("/x"), Some("/h")),
-            Some(PathBuf::from("/x/recon/filters.toml"))
-        );
-        assert_eq!(
-            path_from(None, Some("/h")),
-            Some(PathBuf::from("/h/.config/recon/filters.toml"))
-        );
-        assert_eq!(path_from(Some("relative"), None), None);
-    }
-
-    #[test]
     fn a_missing_file_is_the_builtin_set_alone() {
         // A claimed directory, so the path lives under the fixture root and
         // no other test can create the file behind this one's back (#343);
@@ -2544,7 +2505,7 @@ pattern = 'plain'
             },
         )]);
         let home = home.to_str().expect("a UTF-8 path");
-        let dirs = search_path_from(Some("~/team"), Some(home));
+        let dirs = [PathBuf::from(home).join("team")];
         let files = set_files(None, &dirs, &keyed(&personal, Some(home))).expect("lists");
         assert_eq!(names(&files), ["b.filters.toml"]);
     }
@@ -2578,51 +2539,6 @@ pattern = 'plain'
         )]);
         let files = set_files(None, std::slice::from_ref(&team), &personal).expect("lists");
         assert_eq!(names(&files), ["b.filters.toml"]);
-    }
-
-    #[test]
-    fn the_path_is_each_entry_in_order() {
-        assert_eq!(
-            search_path_from(Some("/team:/proj/.recon"), Some("/h")),
-            [PathBuf::from("/team"), PathBuf::from("/proj/.recon")]
-        );
-        let path = search_path_from(None, Some("/h"));
-        assert!(path.is_empty(), "{path:?}");
-        let path = search_path_from(Some(""), Some("/h"));
-        assert!(path.is_empty(), "{path:?}");
-    }
-
-    /// An empty entry means the current directory to `PATH`. Here it means
-    /// nothing: a directory is read only when it is named.
-    #[test]
-    fn an_empty_entry_is_not_the_current_directory() {
-        assert_eq!(
-            search_path_from(Some(":/team::"), None),
-            [PathBuf::from("/team")]
-        );
-    }
-
-    /// Only a shell's first `~` in an assignment is expanded, and zsh
-    /// expands none after a colon; recon expands each entry's itself.
-    #[test]
-    fn a_leading_tilde_is_home() {
-        assert_eq!(
-            search_path_from(Some("~/team:~"), Some("/h")),
-            [PathBuf::from("/h/team"), PathBuf::from("/h")]
-        );
-        assert_eq!(
-            search_path_from(Some("~/team"), None),
-            [PathBuf::from("~/team")],
-            "with no home, the entry is left as written"
-        );
-    }
-
-    #[test]
-    fn a_directory_named_twice_is_read_once() {
-        assert_eq!(
-            search_path_from(Some("/team:/other:/team/:/team/x/.."), None),
-            [PathBuf::from("/team"), PathBuf::from("/other")]
-        );
     }
 
     /// `filters.toml` first, then the `<name>.filters.toml` files in name
@@ -2723,14 +2639,21 @@ pattern = 'plain'
         assert!(files.is_empty(), "{files:?}");
     }
 
+    /// A file on the path is a set file when its name is a set file's
+    /// (#730), and is read where the path puts it. Any other file is a
+    /// config file, which gives no set file.
     #[test]
-    fn a_file_in_a_directorys_place_is_an_error() {
-        let root = scratch_dir("not-a-dir");
-        let file = root.join("team");
-        write(&file, "");
-        let err = set_files(None, std::slice::from_ref(&file), &no_lists()).expect_err("refused");
-        assert!(matches!(err, Error::ReadDir { .. }));
-        assert!(err.to_string().contains("directory"), "{err}");
+    fn a_file_entry_is_read_when_its_name_is_a_set_files() {
+        let root = scratch_dir("file-entry");
+        let team = root.join("team.filters.toml");
+        let config = root.join("team");
+        let own_dir = root.join("own");
+        write(&team, "");
+        write(&config, "");
+        write(&own_dir.join("b.filters.toml"), "");
+        let files =
+            set_files(None, &[config, team.clone(), own_dir.clone()], &no_lists()).expect("lists");
+        assert_eq!(files, [team, own_dir.join("b.filters.toml")]);
     }
 
     #[test]

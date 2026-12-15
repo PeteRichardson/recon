@@ -15,10 +15,12 @@ use unicode_width::UnicodeWidthStr;
 
 /// What the report is made from: start-up's answers, up to the keymap.
 pub(crate) struct Report<'a> {
-    /// `config.toml`: its path, or the bare name when recon has none.
-    pub config_file: &'a Path,
-    /// The directories of the filter path, in order.
-    pub filter_dirs: &'a [PathBuf],
+    /// Each config file the config path gives, in path order (#730).
+    pub config_files: &'a [PathBuf],
+    /// The entries of the config path, in order.
+    pub config_path: &'a [PathBuf],
+    /// The config file each `[keymap]` line came from, by action name.
+    pub keymap_sources: &'a BTreeMap<String, PathBuf>,
     /// The `RECON_*` variables, by name.
     pub env: BTreeMap<String, String>,
     /// The set files read, and those skipped.
@@ -52,8 +54,16 @@ impl Report<'_> {
 #[must_use]
 pub(crate) fn print(report: &Report<'_>) -> String {
     let mut out = String::from("# recon startup: where each definition comes from\n");
-    let config = report.shown(report.config_file);
-    let mut head = vec![vec!["config file".to_string(), config.clone()]];
+    let first = report
+        .config_files
+        .first()
+        .map_or_else(|| "(none)".to_string(), |file| report.shown(file));
+    let mut head = Vec::new();
+    list(
+        &mut head,
+        "config file",
+        report.config_files.iter().map(|f| vec![report.shown(f)]),
+    );
     if report.env.is_empty() {
         head.push(vec!["RECON_*".into(), "(none set)".into()]);
     }
@@ -62,8 +72,8 @@ pub(crate) fn print(report: &Report<'_>) -> String {
     }
     list(
         &mut head,
-        "filter path",
-        report.filter_dirs.iter().map(|d| vec![report.shown(d)]),
+        "config path",
+        report.config_path.iter().map(|d| vec![report.shown(d)]),
     );
     list(
         &mut head,
@@ -116,6 +126,14 @@ pub(crate) fn print(report: &Report<'_>) -> String {
         crate::keymap::key_rows(report.bindings, &Keymap::default(), report.all)
             .into_iter()
             .map(|row| {
+                let from = if row.yours {
+                    report
+                        .keymap_sources
+                        .get(&row.name)
+                        .map_or_else(|| first.clone(), |file| report.shown(file))
+                } else {
+                    "recon".into()
+                };
                 let mut columns = vec![
                     row.name,
                     if row.keys.is_empty() {
@@ -123,11 +141,7 @@ pub(crate) fn print(report: &Report<'_>) -> String {
                     } else {
                         row.keys.join(", ")
                     },
-                    if row.yours {
-                        config.clone()
-                    } else {
-                        "recon".into()
-                    },
+                    from,
                 ];
                 if !row.lost.is_empty() {
                     columns.push(row.lost.join(", "));

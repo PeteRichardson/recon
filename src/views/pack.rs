@@ -1,7 +1,7 @@
 //! Packs: the command views, `[[filetype]]` rows and palette aliases of a
 //! set file (#602, #627).
 //!
-//! A set file on the filter path can carry what recon must know about one
+//! A set file on the config path can carry what recon must know about one
 //! tool: its `[sets]`, its `[commands]`, its `[[filetype]]` rows and its
 //! `[aliases]`. The file is the unit of control, so a command, a row or an
 //! alias has no listed state: reading the file brings them into effect.
@@ -9,7 +9,7 @@
 use super::FileType;
 use super::command::Commands;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The commands and rows of one set file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,9 +60,9 @@ pub struct Sources {
     pub rows: Vec<Vec<PathBuf>>,
 }
 
-/// `config.toml`'s rows, commands and aliases with `packs` added, packs in
-/// precedence order. `config` is the path of `config.toml`, for messages
-/// and [`Sources`].
+/// The config files' rows, commands and aliases with `packs` added, packs
+/// in precedence order. `config` names the config file each of those came
+/// from (#730), for [`Sources`].
 ///
 /// A command or an alias keeps its bare name unless an earlier definition
 /// holds it: `config.toml` first, then the packs in order. One that loses
@@ -73,7 +73,7 @@ pub struct Sources {
 /// pack alias the palette cannot run, go into [`Merged::errors`].
 #[must_use]
 pub fn merge_all(
-    config: &Path,
+    config: &Sources,
     rows: &[FileType],
     commands: &Commands,
     aliases: &BTreeMap<String, String>,
@@ -86,8 +86,8 @@ pub fn merge_all(
         warnings: Vec::new(),
         errors: Vec::new(),
         sources: Sources {
-            commands: from(config, commands.0.keys()),
-            aliases: from(config, aliases.keys()),
+            commands: config.commands.clone(),
+            aliases: config.aliases.clone(),
             rows: Vec::with_capacity(rows.len()),
         },
     };
@@ -120,7 +120,7 @@ pub fn merge_all(
     }
     merge_aliases(&mut merged, &packs);
 
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         let row = match resolve(row, None, &packs, &merged.commands) {
             Ok(row) => row,
             Err(err) => {
@@ -129,7 +129,10 @@ pub fn merge_all(
             }
         };
         merged.rows.push(row);
-        merged.sources.rows.push(vec![config.to_path_buf()]);
+        merged
+            .sources
+            .rows
+            .push(config.rows.get(index).cloned().unwrap_or_default());
     }
     let user_rows = merged.rows.len();
     let mut seen: Vec<FileType> = Vec::new();
@@ -166,22 +169,32 @@ pub fn merge_all(
     merged
 }
 
-/// [`merge_all`], or its first error.
+/// [`merge_all`], or its first error, with every row, command and alias
+/// from the one config file `config`.
 #[cfg(test)]
 pub fn merge(
-    config: &Path,
+    config: &std::path::Path,
     rows: &[FileType],
     commands: &Commands,
     aliases: &BTreeMap<String, String>,
     packs: &[Pack],
 ) -> Result<Merged, Error> {
-    let mut merged = merge_all(config, rows, commands, aliases, packs);
+    let sources = Sources {
+        commands: from(config, commands.0.keys()),
+        aliases: from(config, aliases.keys()),
+        rows: vec![vec![config.to_path_buf()]; rows.len()],
+    };
+    let mut merged = merge_all(&sources, rows, commands, aliases, packs);
     let errors = std::mem::take(&mut merged.errors);
     crate::config::first_error(merged, errors)
 }
 
 /// Each of `names`, from the file `path`.
-fn from<'a>(path: &Path, names: impl Iterator<Item = &'a String>) -> BTreeMap<String, PathBuf> {
+#[cfg(test)]
+fn from<'a>(
+    path: &std::path::Path,
+    names: impl Iterator<Item = &'a String>,
+) -> BTreeMap<String, PathBuf> {
     names
         .map(|name| (name.clone(), path.to_path_buf()))
         .collect()

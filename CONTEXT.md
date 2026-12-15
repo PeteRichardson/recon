@@ -359,13 +359,23 @@ recon.
 _Avoid_: plugin, preprocessor, filter (that is a pattern in the filter pane)
 
 **Pack**:
-A set file on the filter path that also has `[commands]`, `[[filetype]]`
+A set file on the config path that also has `[commands]`, `[[filetype]]`
 rows or `[aliases]`: what recon must know about one tool, in one file. Its
 name is the file name without `.filters.toml`, and `pack:view` always means
 that pack's view. A pack alias that loses its name to an earlier file is
 `pack:name`. A command, a row or an alias has no *listed* state: reading the
 file brings it in.
 _Avoid_: plugin, bundle, extension
+
+**Config path**:
+The ordered list of directories and files that recon reads its
+configuration from: `RECON_CONFIG_PATH` or `--config-path`, else the config
+home alone; `-c FILE` is a path of that one file. A directory gives its
+`config.toml` and its set files; a file entry is a set file or a config file
+by its name. Every config file applies, and the first that sets a key wins
+it. `S` saves to `filters.toml` in the first directory.
+_Avoid_: filter path (the old name, which only appended directories of set
+files), search path
 
 **Include list, ignore list**:
 The `.include` and `.ignore` files of a directory of set files, and the

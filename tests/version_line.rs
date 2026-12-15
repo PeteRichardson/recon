@@ -94,3 +94,30 @@ fn version_survives_a_config_file_recon_cannot_read() {
         );
     }
 }
+
+/// The model line comes from the config path (#730), as the running app's
+/// `[model]` table does: here, from `--config-path`'s one directory, and
+/// not from the broken config home.
+#[test]
+fn version_reads_the_config_path() {
+    let home = config_home("config-path", Some("[keymap\n"));
+    let team = home.join("team");
+    fs::create_dir_all(&team).expect("create team dir");
+    fs::write(
+        team.join("config.toml"),
+        "[model]\nbase_url = \"http://team:8000/v1\"\nmodel = \"team-model\"\n",
+    )
+    .expect("write team config");
+    let out = recon(
+        &home,
+        &["--config-path", team.to_str().unwrap(), "--version"],
+    );
+    assert!(out.status.success(), "--version failed: {:?}", out.stderr);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    if cfg!(feature = "llm-providers") {
+        assert!(
+            text.contains("model: openai protocol at http://team:8000/v1, asking for team-model"),
+            "{text}"
+        );
+    }
+}

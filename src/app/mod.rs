@@ -38,7 +38,7 @@ pub(crate) mod viewport;
 mod write;
 
 use crate::startup::Startup;
-use crate::{clipboard, document, editor, emit, filter, filtersets, panes, scan, widgets};
+use crate::{clipboard, document, editor, emit, filter, panes, scan, widgets};
 use color_eyre::Result;
 use ratatui::prelude::{Backend, Rect, Terminal};
 use std::path::PathBuf;
@@ -548,7 +548,7 @@ impl App<'_> {
             set_picker: None,
             filter_editor: None,
             model: None,
-            save_path: filtersets::path(),
+            save_path: crate::config_path::save_path(&config.path_entries),
             scanner: Box::new(scan::Scanner::new(scan_tx)),
             scan_results: Some(scan_rx),
             scan_cache: ScanCache::default(),

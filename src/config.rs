@@ -62,12 +62,26 @@ pub(crate) fn long_version_with_model() -> String {
     #[cfg(feature = "llm-providers")]
     {
         let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-        let file = match version_config_path(&args, std::env::var_os("RECON_CONFIG")) {
-            // `-c` names a file: a file that is not there is an error, the
-            // same as for the running app (#537).
-            Some(path) => load_named(&path),
-            None => load_file(),
+        // The same path the running app reads (#730), from the same flags
+        // and variables; a file `-c` names that is not there is an error,
+        // the same as for the running app (#537).
+        let value = |long: &str, short: Option<&str>, var: &str| {
+            version_flag(&args, long, short).or_else(|| std::env::var_os(var))
         };
+        let config_file = value("--config", Some("-c"), "RECON_CONFIG").map(PathBuf::from);
+        let config_path = value("--config-path", None, "RECON_CONFIG_PATH");
+        let filter_path = value("--filter-path", None, "RECON_FILTER_PATH");
+        let xdg_config_home = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        let path = crate::config_path::resolve(&crate::config_path::Sources {
+            config_file: config_file.as_deref(),
+            config_path: config_path.as_deref().and_then(std::ffi::OsStr::to_str),
+            filter_path: filter_path.as_deref().and_then(std::ffi::OsStr::to_str),
+            xdg_config_home: xdg_config_home.as_deref(),
+            home: home.as_deref(),
+        });
+        let mut config = Config::default();
+        let file = config.load_path(&path).map(|_| config.model);
         format!("{LONG_VERSION}\n{}", model_line(file))
     }
     #[cfg(not(feature = "llm-providers"))]
@@ -76,28 +90,32 @@ pub(crate) fn long_version_with_model() -> String {
     }
 }
 
-/// The config file `--version` reads (#695): the one `-c`/`--config` names,
-/// or `$RECON_CONFIG` — the same ladder clap walks for the running app, in
-/// the two spellings and the one variable it accepts. `None` when neither
-/// is there: the default `config.toml`.
+/// The value of the flag `long` (or `short`) in `args`, as `--version`
+/// reads it (#695): clap does not parse the other flags when it prints the
+/// version, so this reads the two spellings `--flag VALUE` and
+/// `--flag=VALUE`, and `short VALUE`.
 #[cfg(feature = "llm-providers")]
-fn version_config_path(
+fn version_flag(
     args: &[std::ffi::OsString],
-    config_env: Option<std::ffi::OsString>,
-) -> Option<PathBuf> {
+    long: &str,
+    short: Option<&str>,
+) -> Option<std::ffi::OsString> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let arg = arg.to_string_lossy();
-        if (arg == "-c" || arg == "--config")
-            && let Some(path) = args.next()
+        let text = arg.to_string_lossy();
+        if (text == long || Some(text.as_ref()) == short)
+            && let Some(value) = args.next()
         {
-            return Some(PathBuf::from(path));
+            return Some(value.clone());
         }
-        if let Some(rest) = arg.strip_prefix("--config=") {
-            return Some(PathBuf::from(rest));
+        if let Some(rest) = text
+            .strip_prefix(long)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return Some(rest.into());
         }
     }
-    config_env.map(PathBuf::from)
+    None
 }
 
 /// The `model:` line of `--version` (#695), from the config file as it
@@ -105,10 +123,10 @@ fn version_config_path(
 /// file recon could not read says so here rather than stopping the command:
 /// `--version` is what a user reaches for when recon refuses their file.
 #[cfg(feature = "llm-providers")]
-fn model_line(file: Result<FileConfig, ConfigError>) -> String {
-    match file {
+fn model_line(model: Result<Option<ModelConfig>, ConfigError>) -> String {
+    match model {
         Err(error) => format!("model: {error}"),
-        Ok(file) => match file.model {
+        Ok(model) => match model {
             None => {
                 "model: none — no [model] table; the filter editor has no request line".to_string()
             }
@@ -293,7 +311,7 @@ pub struct Config {
 
     /// Print how recon built its configuration at startup, and exit.
     ///
-    /// Names `config.toml`, the `RECON_*` variables and the filter path, the
+    /// Names the config files, the `RECON_*` variables and the config path, the
     /// set files read and those skipped with the reason, then the file each
     /// alias, command, `[[filetype]]` row and changed key comes from, with
     /// what it hides or what hides it, and every startup warning.
@@ -368,18 +386,33 @@ pub struct Config {
     )]
     pub background: Option<crate::filter::Background>,
 
-    /// More directories to read filter sets from, colon-separated, e.g.
-    /// `~/team-filters:./.recon`. recon reads `filters.toml` and each
-    /// `*.filters.toml` in them.
+    /// Where recon reads its configuration: files and directories,
+    /// colon-separated, e.g. `~/.config/recon:~/team-filters`. The default is
+    /// `$XDG_CONFIG_HOME/recon`, else `~/.config/recon`. A value replaces the
+    /// default; to add to it, name the default too, as for `PATH`.
     ///
-    /// Your own `filters.toml` is read first, then each directory in order,
-    /// its files in name order; a set named in an earlier file hides one of
-    /// the same name in a later file. `S` always saves to your own file.
+    /// A directory gives its `config.toml`, then `filters.toml` and each
+    /// `*.filters.toml` in name order. A file named `filters.toml` or
+    /// `*.filters.toml` is a set file; any other file is a config file. Each
+    /// file applies, in path order: the first file that sets a key wins.
+    /// `S` saves to `filters.toml` in the first directory on the path.
     //
-    // No `config.toml` key (#46): the file layer names where recon's files
-    // live, and a key there naming where *more* of them live is a second
-    // indirection nobody has asked for. The flag and the variable are what
-    // a project's `.envrc` or a team's shell profile would set.
+    // #730. No `config.toml` key: the path names where the config files
+    // are, so a key in one of them could not change it. The flag and the
+    // variable are what a project's `.envrc` or a team's shell profile would
+    // set.
+    #[arg(
+        long,
+        env = "RECON_CONFIG_PATH",
+        hide_env_values = true,
+        value_name = "PATHS"
+    )]
+    pub config_path: Option<String>,
+
+    /// Old name: directories to add after the config path, colon-separated.
+    /// recon warns at each start; use `--config-path` instead.
+    //
+    // #46, kept by #730 so that a team's `.envrc` does not break.
     #[arg(
         long,
         env = "RECON_FILTER_PATH",
@@ -387,6 +420,16 @@ pub struct Config {
         value_name = "DIRS"
     )]
     pub filter_path: Option<String>,
+
+    /// The config path's entries, in order, once [`Config::load`] has
+    /// resolved them (#730).
+    #[arg(skip)]
+    pub path_entries: Vec<PathBuf>,
+
+    /// Each config file the path gives, in path order, whether or not it
+    /// is there: a directory's `config.toml` and each config file entry.
+    #[arg(skip)]
+    pub config_files: Vec<PathBuf>,
 
     /// Whether a jump to a line the pane is not showing — `n`, `N`, `G` —
     /// puts that line in the middle of the pane. Off, it scrolls in by the
@@ -457,6 +500,11 @@ pub struct Config {
     /// filter directory, keyed as the file writes the directory (#603).
     #[arg(skip)]
     pub filter_dirs: crate::filtersets::DirLists,
+
+    /// The config file each `[commands]` entry, alias and `[[filetype]]`
+    /// row came from (#730), for `--print-startup` and the messages.
+    #[arg(skip)]
+    pub config_sources: crate::views::pack::Sources,
 
     /// Colours for the file view's syntax colouring: a bundled theme name,
     /// a path to a `.tmTheme` file, or `none` to turn colouring off.
@@ -698,11 +746,12 @@ pub struct Config {
     )]
     pub log_file: Option<PathBuf>,
 
-    /// A config file to read instead of `config.toml`. recon then does not
-    /// read `config.toml`. `filters.toml` stays in the config directory.
+    /// One config file that is the whole config path: recon reads only
+    /// this file, and no file in the config directory.
     //
-    // #537. Replaces rather than layers: `[commands]` and `[[filetype]]` come
-    // whole from one file, and a layer would need merge rules for both.
+    // #537, and #691: before #730, `filters.toml` and the set files in the
+    // config directory were still read, so a small test config could not
+    // stand alone.
     #[arg(
         short = 'c',
         long = "config",
@@ -780,6 +829,33 @@ pub enum PrintStartup {
     Changes,
     /// That, and every built-in view and key.
     All,
+}
+
+/// The `[keymap]` lines of every config file on the path (#730), merged
+/// line by line with the first file winning, and the file each line came
+/// from, so that an error names that file.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Overlay {
+    pub keymap: crate::keymap::config::KeymapConfig,
+    /// By action or alias name, as in `keymap.bindings`.
+    pub sources: BTreeMap<String, PathBuf>,
+}
+
+impl Overlay {
+    /// `err` naming the config file that holds its `[keymap]` line, when
+    /// the error is about one line; else it is left as it is.
+    #[must_use]
+    pub fn in_its_file(&self, err: ConfigError) -> ConfigError {
+        let line = match &err {
+            ConfigError::UnknownAction { name, .. } => name,
+            ConfigError::BadKeyLabel { action, .. } => action,
+            _ => return err,
+        };
+        match self.sources.get(line).cloned() {
+            Some(file) => err.in_file(Some(file)),
+            None => err,
+        }
+    }
 }
 
 /// The config file's contents, as parsed.
@@ -1557,26 +1633,6 @@ fn parse_file(path: &Path) -> Result<FileConfig, ConfigError> {
     })
 }
 
-/// The file layer of the precedence chain.
-pub fn load_file() -> Result<FileConfig, ConfigError> {
-    // Nowhere to look is the same outcome as nothing to find.
-    let Some(path) = config_path() else {
-        log::debug!("no config home ($XDG_CONFIG_HOME, $HOME unset); no config file read");
-        return Ok(FileConfig::default());
-    };
-    // Which file was actually read is the first thing anyone asks when a
-    // setting does not take effect, and the answer depends on
-    // `$XDG_CONFIG_HOME` and `$HOME` — neither of which is visible from the
-    // symptom. Absence is logged too: "no config file" and "the wrong config
-    // file" look identical from the outside (#83).
-    if path.exists() {
-        log::debug!("reading config from {}", path.display());
-    } else {
-        log::debug!("no config file at {}", path.display());
-    }
-    load_from(&path)
-}
-
 /// The file layer from the file `-c` names (#537). Unlike [`load_from`], a
 /// file that is not there is an error: the user named it.
 fn load_named(path: &Path) -> Result<FileConfig, ConfigError> {
@@ -2005,24 +2061,116 @@ impl Config {
     /// Hands back the file's `[keymap]` table, or an empty one: it is an
     /// overlay for `keymap::config::build`, not a setting, so it is not kept
     /// on `Config` (#409).
-    pub fn load(&mut self) -> Result<crate::keymap::config::KeymapConfig, ConfigError> {
+    pub fn load(&mut self) -> Result<Overlay, ConfigError> {
         self.warnings_setting = warnings_from_env(std::env::var(WARNINGS_VAR).ok().as_deref())?;
-        let file = match &self.config_file {
-            Some(path) => load_named(path)?,
-            None => load_file()?,
-        };
-        self.apply(&file);
+        let xdg_config_home = std::env::var("XDG_CONFIG_HOME").ok();
+        let home = std::env::var("HOME").ok();
+        self.path_entries = crate::config_path::resolve(&crate::config_path::Sources {
+            config_file: self.config_file.as_deref(),
+            config_path: self.config_path.as_deref(),
+            filter_path: self.filter_path.as_deref(),
+            xdg_config_home: xdg_config_home.as_deref(),
+            home: home.as_deref(),
+        });
+        let overlay = self.load_path(&self.path_entries.clone())?;
         self.check_panes()?;
         self.check_aliases()?;
-        Ok(file.keymap.unwrap_or_default())
+        Ok(overlay)
     }
 
-    /// The config file this run reads: the one `-c` names, else
-    /// `config.toml` in the config home (#537). What an error or the log
-    /// names, so that it is the file recon actually read.
+    /// Read each config file on `path` and fold them in, in path order,
+    /// under the layers already resolved (#730): a directory's
+    /// `config.toml`, which need not be there, and each file entry that is
+    /// not a set file, which must be. Set files are not read here.
+    ///
+    /// The first file that sets a key wins it, key by key inside a table,
+    /// as [`Config::apply`] already folds one file under the flags.
+    pub fn load_path(&mut self, path: &[PathBuf]) -> Result<Overlay, ConfigError> {
+        let mut overlay = Overlay::default();
+        for entry in path {
+            let (file, config) = match crate::config_path::Entry::of(entry) {
+                crate::config_path::Entry::Dir(dir) => {
+                    let file = dir.join(CONFIG_FILE);
+                    // Which file was read is the first thing anyone asks
+                    // when a setting does not take effect; "no config file"
+                    // and "the wrong config file" look the same from the
+                    // outside (#83).
+                    if file.exists() {
+                        log::debug!("reading config from {}", file.display());
+                    } else {
+                        log::debug!("no config file at {}", file.display());
+                    }
+                    self.config_files.push(file.clone());
+                    let config = load_from(&file)?;
+                    (file, config)
+                }
+                crate::config_path::Entry::ConfigFile(file) => {
+                    self.config_files.push(file.to_path_buf());
+                    (file.to_path_buf(), load_named(file)?)
+                }
+                crate::config_path::Entry::SetFile(_) => continue,
+            };
+            self.note_sources(&config, &file);
+            self.apply(&config);
+            if let Some(keymap) = &config.keymap {
+                for (action, keys) in &keymap.bindings {
+                    if !overlay.keymap.bindings.contains_key(action) {
+                        overlay.keymap.bindings.insert(action.clone(), keys.clone());
+                        overlay.sources.insert(action.clone(), file.clone());
+                    }
+                }
+            }
+        }
+        Ok(overlay)
+    }
+
+    /// Record `file` as the source of each definition in `config` that
+    /// [`Config::apply`] will keep: each row, and each name not defined yet.
+    fn note_sources(&mut self, config: &FileConfig, file: &Path) {
+        let sources = &mut self.config_sources;
+        for name in config.commands.iter().flat_map(|c| c.0.keys()) {
+            sources
+                .commands
+                .entry(name.clone())
+                .or_insert_with(|| file.to_path_buf());
+        }
+        for name in config.aliases.iter().flat_map(BTreeMap::keys) {
+            sources
+                .aliases
+                .entry(name.clone())
+                .or_insert_with(|| file.to_path_buf());
+        }
+        for _ in config.filetype.iter().flatten() {
+            sources.rows.push(vec![file.to_path_buf()]);
+        }
+    }
+
+    /// The warning that `--filter-path` or `RECON_FILTER_PATH` is set: the
+    /// old name, which still appends its directories (#730).
+    #[must_use]
+    pub fn old_name_warnings(&self) -> Vec<String> {
+        if self.filter_path.is_none() {
+            return Vec::new();
+        }
+        vec![
+            "--filter-path and RECON_FILTER_PATH are old names: recon reads their \
+             directories after the config path. Use --config-path or RECON_CONFIG_PATH."
+                .to_string(),
+        ]
+    }
+
+    /// The first config file on the config path (#730), once
+    /// [`Config::load`] has read the path: the one `-c` names, else
+    /// `config.toml` in the config home by default. Before that, the file
+    /// `-c` names or the default `config.toml`. What a `[keymap]` error
+    /// that no one line caused names.
     #[must_use]
     pub fn config_file_path(&self) -> Option<PathBuf> {
-        self.config_file.clone().or_else(config_path)
+        self.config_files
+            .first()
+            .cloned()
+            .or_else(|| self.config_file.clone())
+            .or_else(config_path)
     }
 
     /// Fold the file layer under the layers already resolved.
@@ -2160,28 +2308,36 @@ impl Config {
             self.warnings_setting.get_or_insert(*warnings);
         }
 
-        if let Some(rows) = filetype
-            && self.filetypes.is_empty()
-        {
-            self.filetypes.clone_from(rows);
+        // The tables of definitions merge by name, and the rows add up, so
+        // that each file on the config path adds what the files before it
+        // left out (#730).
+        if let Some(rows) = filetype {
+            self.filetypes.extend(rows.iter().cloned());
         }
 
-        if let Some(commands) = commands
-            && self.commands.0.is_empty()
-        {
-            self.commands.clone_from(commands);
+        if let Some(commands) = commands {
+            for (name, command) in &commands.0 {
+                self.commands
+                    .0
+                    .entry(name.clone())
+                    .or_insert_with(|| command.clone());
+            }
         }
 
-        if let Some(aliases) = aliases
-            && self.aliases.is_empty()
-        {
-            self.aliases.clone_from(aliases);
+        if let Some(aliases) = aliases {
+            for (name, chain) in aliases {
+                self.aliases
+                    .entry(name.clone())
+                    .or_insert_with(|| chain.clone());
+            }
         }
 
-        if let Some(filter_dirs) = filter_dirs
-            && self.filter_dirs.is_empty()
-        {
-            self.filter_dirs.clone_from(filter_dirs);
+        if let Some(filter_dirs) = filter_dirs {
+            for (dir, lists) in filter_dirs {
+                self.filter_dirs
+                    .entry(dir.clone())
+                    .or_insert_with(|| lists.clone());
+            }
         }
 
         if let Some(LogConfig {
@@ -2691,39 +2847,40 @@ mod tests {
         );
     }
 
-    /// #695: the file `--version` reads follows the flags: `-c PATH`,
-    /// `--config PATH`, `--config=PATH`, then `$RECON_CONFIG`, then nothing.
+    /// #695: `--version` reads a flag's value as clap would: `-c PATH`,
+    /// `--config PATH` and `--config=PATH`; and not `--config-path`'s value
+    /// as `--config`'s.
     #[cfg(feature = "llm-providers")]
     #[test]
-    fn the_version_config_path_follows_the_flags() {
-        fn at(args: &[&str]) -> Option<PathBuf> {
-            version_config_path(
+    fn the_version_flag_follows_the_spellings() {
+        fn at(args: &[&str], long: &str, short: Option<&str>) -> Option<std::ffi::OsString> {
+            version_flag(
                 &args
                     .iter()
                     .map(|a| std::ffi::OsString::from(*a))
                     .collect::<Vec<_>>(),
-                None,
+                long,
+                short,
             )
         }
+        let config = |args: &[&str]| at(args, "--config", Some("-c"));
         assert_eq!(
-            at(&["recon", "-c", "/tmp/a.toml", "--version"]),
-            Some(PathBuf::from("/tmp/a.toml"))
+            config(&["recon", "-c", "/tmp/a.toml", "--version"]),
+            Some("/tmp/a.toml".into())
         );
         assert_eq!(
-            at(&["recon", "--config", "/tmp/b.toml"]),
-            Some(PathBuf::from("/tmp/b.toml"))
+            config(&["recon", "--config", "/tmp/b.toml"]),
+            Some("/tmp/b.toml".into())
         );
         assert_eq!(
-            at(&["recon", "--config=/tmp/c.toml"]),
-            Some(PathBuf::from("/tmp/c.toml"))
+            config(&["recon", "--config=/tmp/c.toml"]),
+            Some("/tmp/c.toml".into())
         );
-        assert_eq!(at(&["recon", "--version"]), None);
+        assert_eq!(config(&["recon", "--version"]), None);
+        assert_eq!(config(&["recon", "--config-path=/team"]), None);
         assert_eq!(
-            version_config_path(
-                &["recon"].map(std::ffi::OsString::from),
-                Some(std::ffi::OsString::from("/tmp/d.toml"))
-            ),
-            Some(PathBuf::from("/tmp/d.toml"))
+            at(&["recon", "--config-path=/team"], "--config-path", None),
+            Some("/team".into())
         );
     }
 
@@ -2732,15 +2889,14 @@ mod tests {
     #[cfg(feature = "llm-providers")]
     #[test]
     fn the_model_line_names_the_table() {
-        let table = |protocol: Option<&str>, model: Option<&str>| FileConfig {
-            model: Some(ModelConfig {
+        let table = |protocol: Option<&str>, model: Option<&str>| {
+            Some(ModelConfig {
                 protocol: protocol.map(str::to_string),
                 base_url: "http://h/v1".to_string(),
                 model: model.map(str::to_string),
                 timeout_s: None,
                 api_key_env: None,
-            }),
-            ..FileConfig::default()
+            })
         };
         assert_eq!(
             model_line(Ok(table(None, Some("m")))),
@@ -2751,7 +2907,7 @@ mod tests {
             "model: anthropic protocol at http://h/v1, using the server's first listed model"
         );
         assert_eq!(
-            model_line(Ok(FileConfig::default())),
+            model_line(Ok(None)),
             "model: none — no [model] table; the filter editor has no request line"
         );
         let source = toml::from_str::<FileConfig>("[keymap\n").expect_err("not valid TOML");
@@ -2948,6 +3104,99 @@ mod tests {
         };
         config.apply(&FileConfig::default());
         assert_eq!(config.path.as_deref(), Some("src/lib.rs"));
+    }
+
+    // ---- the config path (#730) ---------------------------------------------
+
+    /// Every config file on the path applies, in path order. Of two files
+    /// that set one key, the first wins; a key that only a later file sets
+    /// still applies. Inside a table that holds to the key: one `[keymap]`
+    /// line, one `[editor]` template.
+    #[test]
+    fn each_config_file_on_the_path_applies_and_the_first_wins_per_key() {
+        let dir = crate::fixtures::fixture_dir("config-path-merge");
+        std::fs::write(
+            dir.join("config.toml"),
+            "[editor]\nproject = 'mine'\n[keymap]\n'global.help' = 'F1'\n",
+        )
+        .unwrap();
+        let team = dir.join("team.toml");
+        std::fs::write(
+            &team,
+            "background = 'light'\n[editor]\nproject = 'team'\nfile = 'team-file'\n\
+             [keymap]\n'global.help' = 'F3'\n'global.quit' = 'F2'\n",
+        )
+        .unwrap();
+
+        let mut config = Config::default();
+        let overlay = config
+            .load_path(&[dir.clone(), team.clone()])
+            .expect("loads");
+
+        assert_eq!(config.editor.as_deref(), Some("mine"));
+        assert_eq!(config.file_editor.as_deref(), Some("team-file"));
+        assert_eq!(config.background, Some(crate::filter::Background::Light));
+        assert_eq!(overlay.keymap.bindings["global.help"], ["F1"]);
+        assert_eq!(overlay.keymap.bindings["global.quit"], ["F2"]);
+        assert_eq!(overlay.sources["global.help"], dir.join("config.toml"));
+        assert_eq!(overlay.sources["global.quit"], team);
+    }
+
+    /// The tables of definitions merge by name too: a `[commands]` entry,
+    /// an alias, a `[filter_dirs]` directory. `[[filetype]]` rows add up in
+    /// path order, so the first file's row for a file type comes first and
+    /// wins. Each definition keeps the file it came from.
+    #[test]
+    fn definitions_merge_by_name_and_rows_add_up_in_path_order() {
+        let dir = crate::fixtures::fixture_dir("config-path-definitions");
+        let mine = dir.join("mine.toml");
+        std::fs::write(
+            &mine,
+            "[commands]\njq = ['jq', '.']\n[aliases]\nt = 'theme'\n\
+             [filter_dirs.'/team']\nignore = ['a*']\n\
+             [[filetype]]\nglob = '*.json'\nviews = ['jq']\n",
+        )
+        .unwrap();
+        let team = dir.join("team.toml");
+        std::fs::write(
+            &team,
+            "[commands]\njq = ['jq', '-C', '.']\nyq = ['yq', '.']\n\
+             [aliases]\nt = 'quit'\nu = 'theme'\n\
+             [filter_dirs.'/team']\nignore = ['b*']\n[filter_dirs.'/other']\nignore = ['c*']\n\
+             [[filetype]]\nglob = '*.json'\nviews = ['yq']\n\
+             [[filetype]]\nglob = '*.yaml'\nviews = ['yq']\n",
+        )
+        .unwrap();
+
+        let mut config = Config::default();
+        config
+            .load_path(&[mine.clone(), team.clone()])
+            .expect("loads");
+
+        assert_eq!(config.commands.0["jq"].argv, ["jq", "."]);
+        assert!(config.commands.0.contains_key("yq"));
+        assert_eq!(config.aliases["t"], "theme");
+        assert_eq!(config.aliases["u"], "theme");
+        let team_lists = &config.filter_dirs[Path::new("/team")];
+        assert_eq!(team_lists.ignore.len(), 1);
+        assert!(team_lists.ignore[0].matches(Path::new("abc")));
+        assert!(config.filter_dirs.contains_key(Path::new("/other")));
+        let globs: Vec<String> = config
+            .filetypes
+            .iter()
+            .map(|row| row.label().to_string())
+            .collect();
+        assert_eq!(globs, ["*.json", "*.json", "*.yaml"]);
+
+        let sources = &config.config_sources;
+        assert_eq!(sources.commands["jq"], mine);
+        assert_eq!(sources.commands["yq"], team);
+        assert_eq!(sources.aliases["t"], mine);
+        assert_eq!(sources.aliases["u"], team);
+        assert_eq!(
+            sources.rows,
+            [vec![mine.clone()], vec![team.clone()], vec![team.clone()]]
+        );
     }
 
     /// The clap defaults and the derived `Default` are two statements of the

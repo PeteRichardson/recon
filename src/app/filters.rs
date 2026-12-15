@@ -431,7 +431,7 @@ impl App<'_> {
             });
         }
         let Some(path) = self.save_path.clone() else {
-            return Err("no config home ($XDG_CONFIG_HOME, $HOME unset); nowhere to save".into());
+            return Err("the config path has no directory to save filters.toml in".into());
         };
         // Two scratch filters that answer to one name would be two file
         // filters answering to the same name, which `parse` rejects with

@@ -342,10 +342,16 @@ Options:
           filter palette and the grey of dimmed lines. Falls back to a top-level
           `background` in `config.toml`, then to `dark` [env: RECON_BACKGROUND]
           [possible values: dark, light]
+      --config-path <PATHS>
+          Where recon reads its configuration: files and directories,
+          colon-separated, e.g. `~/.config/recon:~/team-filters`. The default is
+          `$XDG_CONFIG_HOME/recon`, else `~/.config/recon`. A value replaces the
+          default; to add to it, name the default too, as for `PATH` [env:
+          RECON_CONFIG_PATH]
       --filter-path <DIRS>
-          More directories to read filter sets from, colon-separated, e.g.
-          `~/team-filters:./.recon`. recon reads `filters.toml` and each
-          `*.filters.toml` in them [env: RECON_FILTER_PATH]
+          Old name: directories to add after the config path, colon-separated.
+          recon warns at each start; use `--config-path` instead [env:
+          RECON_FILTER_PATH]
       --icons <WHICH>
           Whether directory listings lead each row with a filetype icon, which
           needs a Nerd Font. `auto` — the default — draws them when the terminal
@@ -426,9 +432,8 @@ Options:
           neither, the TUI writes to `~/.local/state/recon/recon.log` when
           `RUST_LOG` is set, and batch mode writes to stderr [env: RECON_LOG]
   -c, --config <PATH>
-          A config file to read instead of `config.toml`. recon then does not
-          read `config.toml`. `filters.toml` stays in the config directory [env:
-          RECON_CONFIG]
+          One config file that is the whole config path: recon reads only this
+          file, and no file in the config directory [env: RECON_CONFIG]
   -h, --help
           Print help (see more with '--help')
   -V, --version
@@ -1153,8 +1158,9 @@ refused rather than replaced. The file is written beside itself as
 rather than a truncated one. Priority, `autoload`, `listed`, the set's
 `description` and colours are not written:
 each is a one-line hand edit to a file `S` has just shown you the shape of.
-`S` writes only to your own `filters.toml`, never to a directory on the
-filter path below.
+`S` writes to `filters.toml` in the first directory on the
+[config path](#the-config-path), which is `~/.config/recon` by default. When
+the config path has no directory, `S` refuses and writes nothing.
 
 **Changes to a named set are not saved.** `c`, `d` and the filter editor
 change a named set's filters in memory only, and `S` writes only the scratch
@@ -1200,16 +1206,15 @@ A reference in an [advanced filter](#advanced-filters) can go in a
 lookahead, so a team filter can ask for the org's pattern and a word of its
 own, in either order: `^(?=.*${org:Summary})(?=.*Updates)`.
 
-#### More directories of sets
+#### The config path
 
-`RECON_FILTER_PATH` (or `--filter-path`) names more directories to read sets
-from, colon-separated like `PATH`. In each directory, and in
-`~/.config/recon` too, recon reads `filters.toml` and every
-`<name>.filters.toml`, all in the same format, so a directory can keep one
-file or one file for each group of sets:
+The config path is the list of files and directories that recon reads its
+configuration from. By default it is one directory, `~/.config/recon` (or
+`$XDG_CONFIG_HOME/recon`). `RECON_CONFIG_PATH` (or `--config-path`) replaces
+it, colon-separated like `PATH`. To add to the default, name the default too:
 
 ```sh
-export RECON_FILTER_PATH=~/work/team-filters:./.recon
+export RECON_CONFIG_PATH=~/.config/recon:~/work/team-filters:./.recon
 ```
 
 ```
@@ -1219,16 +1224,31 @@ export RECON_FILTER_PATH=~/work/team-filters:./.recon
 └── triage.filters.toml
 ```
 
-recon reads your own `~/.config/recon` first, then each directory in order. In
-each directory it reads `filters.toml` first, then the other files in name
-order. When two files define a set with the same name, the earlier file wins
-and the later set is hidden, not merged, so a personal set replaces a team set
-of the same name. A table for the built-in `code` set follows the same
-rule. `~/.config/recon/filters.toml` is the file that `S` writes, so a set you
-save is never hidden by a set in another file. A directory that does not exist
-is skipped, and a directory named two times is read one time. A file that
-recon reads must be valid, even when its sets are all hidden: an error in any
-file stops recon before it starts.
+Each entry is a directory or a file:
+
+- A directory gives its `config.toml`, then `filters.toml`, then every
+  `<name>.filters.toml` in name order. A directory can keep one set file or
+  one file for each group of sets. All set files have the same format.
+- A file named `filters.toml` or `<name>.filters.toml` is a set file.
+- Any other file is a config file, in the format of `config.toml`, whatever
+  its name.
+
+recon reads the entries in path order. Each config file applies, and the
+first file that sets a key wins it. Inside a table, this is key by key: when
+your `config.toml` binds `global.help` and a team file binds `global.help` and
+`global.quit`, your key for `global.help` and the team's key for
+`global.quit` are both in force. `[[filetype]]` rows add up, in path order.
+When two set files define a set with the same name, the earlier file wins
+and the later set is hidden, not merged, so a personal set replaces a team
+set of the same name. A table for the built-in `code` set follows the same
+rule.
+
+`S` writes `filters.toml` in the first directory on the path, so a set you
+save is never hidden by a set in another file. A directory that does not
+exist is skipped, and an entry named two times is read one time. A config
+file that you name must exist. A file that recon reads must be valid, even
+when its sets are all hidden: an error in any file stops recon before it
+starts.
 
 recon never reads `./.recon` or any other directory unless you name it. An
 empty entry does not mean the current directory, as it does in `PATH`. So a
@@ -1236,6 +1256,9 @@ repository can supply filter sets for its logs, but only for a developer who
 adds its directory to the path. A leading `~` in an entry is your home
 directory. With debug logging on (see [Logging](#logging)), recon logs each
 file that it reads and each set that is hidden.
+
+`RECON_FILTER_PATH` (or `--filter-path`) is the old name. recon still reads
+its directories, after the config path, and shows a warning at each start.
 
 #### Select the files in a directory
 
@@ -1270,8 +1293,8 @@ include = ["mpeg.filters.toml"]   # read this one too
 ignore = ["broken*"]              # and never these
 ```
 
-The lists apply in `~/.config/recon` too, but never to
-`~/.config/recon/filters.toml`, the file that `S` writes. The lists select
+The lists apply in `~/.config/recon` too, but never to the
+`filters.toml` that `S` writes. The lists select
 files at startup. The set picker (`P`) then selects the sets of the files
 that recon read.
 
@@ -1346,7 +1369,7 @@ not listed or unlisted in the set picker: they are in force while their file
 is on the path.
 
 `recon --print-startup` shows the result of all of this in one place, and
-exits. It names `config.toml`, the `RECON_*` variables and the filter path,
+exits. It names the config files, the `RECON_*` variables and the config path,
 the set files that recon read, and each set file that it skipped, with the
 reason. Then it gives the file of each alias, command, `[[filetype]]` row
 and changed key, with what it hides or what hides it, and every startup
@@ -2435,10 +2458,12 @@ cp ~/.config/recon/config.toml ./try-views.toml
 recon -c ./try-views.toml app.json
 ```
 
-recon then reads only that file, not `config.toml`. It is not a layer on top
-of `config.toml`, so the copy must hold all the settings you want. Saved
-filter sets still come from `~/.config/recon/filters.toml`. A file that
-`-c` names must exist; recon does not start without it.
+recon then reads only that file: the file is the whole
+[config path](#the-config-path). It is not a layer on top of `config.toml`, so
+the copy must hold all the settings you want, and recon reads no set file in
+`~/.config/recon`. A file that `-c` names must exist; recon does not start
+without it. To add a file to your own configuration instead, put it on the
+config path after `~/.config/recon`.
 
 #### The image view
 
@@ -3668,7 +3693,8 @@ needs every line's answer at once — see *Code filters*.
   it too. UTF-16 without a mark still reads as binary (github issue #165).
 - **Almost nothing is configurable yet.** recon reads
   `$XDG_CONFIG_HOME/recon/config.toml`, falling back to
-  `~/.config/recon/config.toml` on every platform including macOS, under a
+  `~/.config/recon/config.toml` on every platform including macOS (or the
+  files on the [config path](#the-config-path)), under a
   `CLI > env > file > defaults` precedence chain. The settings so far are
   `background` and `warnings` at the top level, the two editor templates
   below, `[batch] fail_fast`, `[clipboard] command`, `[filters] palette`, `[layout] hide_panes`,

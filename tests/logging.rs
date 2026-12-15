@@ -194,7 +194,7 @@ fn a_directory_that_cannot_be_listed_is_logged() {
 fn the_startup_snapshot_is_logged_at_debug() {
     install();
     let mut startup = Startup::from(Config {
-        filter_path: Some("snapshot_filter_path_for_the_logging_test".to_string()),
+        path_entries: vec!["snapshot_config_path_for_the_logging_test".into()],
         ..Config::default()
     });
     startup.filter_sets = vec![recon::filter::LoadedSet::builtin_default()];
@@ -205,7 +205,7 @@ fn the_startup_snapshot_is_logged_at_debug() {
         "version: ",
         "arguments: ",
         "config file: ",
-        "filter path: snapshot_filter_path_for_the_logging_test",
+        "config path: snapshot_config_path_for_the_logging_test",
         "keymap: 0 overrides",
     ] {
         let found = records_mentioning(needle);
