@@ -24,10 +24,17 @@ priority that sets its position in the filter pane.
 
 ## Sets for a team
 
-`RECON_FILTER_PATH` (or `--filter-path`) names more directories to read sets
-from, separated by colons as in `PATH`. In each directory, recon reads
-`filters.toml` and each `*.filters.toml` file. A team can keep its sets in a
-shared repository, so that the knowledge about a log format is in one place.
+`RECON_CONFIG_PATH` (or `--config-path`) is the *config path*: the
+directories and files that recon reads, separated by colons as in `PATH`. It
+replaces the default, `~/.config/recon`, so to add a directory, name the
+default too: `~/.config/recon:~/work/team-filters`. In each directory, recon
+reads `config.toml`, `filters.toml` and each `*.filters.toml` file. A file
+entry named `filters.toml` or `*.filters.toml` is a set file, and any other
+file is a config file. A team can keep its sets in a shared repository, so
+that the knowledge about a log format is in one place. `S` saves to
+`filters.toml` in the first directory on the path. `RECON_FILTER_PATH` (or
+`--filter-path`) is the old name: recon reads its directories after the
+config path, and shows a warning.
 
 A `.include` or `.ignore` file in a directory selects which of its set files
 recon reads: one glob for each line, matched against the file name. With a
@@ -36,7 +43,8 @@ recon reads: one glob for each line, matched against the file name. With a
 large shared repository can sit on the path, and you read only the two files
 that you use. A `[filter_dirs."<dir>"]` table in `config.toml` adds your own
 `include` and `ignore` patterns to a directory's lists. The lists apply in
-`~/.config/recon` too, but recon always reads `~/.config/recon/filters.toml`.
+`~/.config/recon` too, but recon always reads the `filters.toml` that `S`
+writes.
 
 A set file can also have the `[commands]` and `[[filetype]]` rows of a
 [command view](views.md#command-views). Such a file is a *pack*: one file

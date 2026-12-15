@@ -70,17 +70,18 @@ pub fn startup_snapshot(startup: &Startup) {
     // (#501): the `Cargo.toml` version alone is the same for two builds.
     log::debug!("version: {}", crate::config::VERSION);
     log::debug!("arguments: {:?}", std::env::args_os().collect::<Vec<_>>());
-    match config.config_file_path() {
-        Some(path) => log::debug!("config file: {}", path.display()),
-        None => log::debug!("config file: none (no config home)"),
+    if config.config_files.is_empty() {
+        log::debug!("config file: none (no config home)");
+    }
+    for file in &config.config_files {
+        log::debug!("config file: {}", file.display());
     }
     for (name, value) in crate::config::recon_env() {
         log::debug!("environment: {name}={value}");
     }
-    log::debug!(
-        "filter path: {}",
-        config.filter_path.as_deref().unwrap_or("(default)")
-    );
+    for entry in &config.path_entries {
+        log::debug!("config path: {}", entry.display());
+    }
     for set in &startup.filter_sets {
         log::debug!(
             "filter set {:?}: {}, {}, {} filters, from {}",

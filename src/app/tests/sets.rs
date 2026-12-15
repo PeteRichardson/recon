@@ -278,7 +278,7 @@ fn big_s_appends_to_an_existing_file_without_disturbing_it() {
     fs::write(&path, before).unwrap();
     let mut app = app_over_file("save_append_file", "alpha\n");
     app.save_path = Some(path.clone());
-    app.filters = ActiveFilters::with_sets(None, &filtersets::parse(before, &path).unwrap());
+    app.filters = ActiveFilters::with_sets(None, &crate::filtersets::parse(before, &path).unwrap());
     app.add_filter("alpha").unwrap();
     key(&mut app, KeyCode::Char('f'));
     key(&mut app, KeyCode::Char('S'));
@@ -717,4 +717,37 @@ fn d_on_a_header_reports_and_changes_nothing() {
             .is_some_and(|m| m.text.contains("filters.toml")),
         "no message"
     );
+}
+
+// ---- the save target on the config path (#730) ----------------------------
+
+/// `S` saves to `filters.toml` in the first directory on the config path;
+/// a path of files alone has no directory to save to, and says so.
+#[test]
+fn big_s_saves_to_the_first_directory_on_the_config_path() {
+    let dir = crate::fixtures::fixture_dir("save_config_path");
+    let small = dir.join("small.toml");
+    std::fs::write(&small, "").unwrap();
+    let team = dir.join("team");
+    let app = App::new(&Startup::from(Config {
+        path_entries: vec![small.clone(), team.clone()],
+        ..Config::default()
+    }));
+    assert_eq!(app.save_path, Some(team.join("filters.toml")));
+
+    let mut app = App::new(&Startup::from(Config {
+        path_entries: vec![small],
+        ..Config::default()
+    }));
+    app.add_filter("alpha").unwrap();
+    key(&mut app, KeyCode::Char('f'));
+    key(&mut app, KeyCode::Char('S'));
+    typed(&mut app, "mine");
+    key(&mut app, KeyCode::Enter);
+    let error = app
+        .prompt
+        .as_ref()
+        .and_then(|p| p.error.clone())
+        .expect("refused");
+    assert!(error.contains("no directory"), "{error}");
 }

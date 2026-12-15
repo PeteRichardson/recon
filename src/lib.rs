@@ -16,6 +16,7 @@ pub mod batch;
 pub mod clipboard;
 mod commands;
 pub mod config;
+pub mod config_path;
 mod csv_fmt;
 pub mod document;
 pub mod editor;
