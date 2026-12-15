@@ -219,3 +219,56 @@ fn one_log_target_selects_the_load_records() {
         assert!(line.contains(" recon::config]"), "another target: {line}");
     }
 }
+
+/// A key that no test output may hold whole (#734), and its last 4 chars.
+const KEY: &str = "sk-test-0123456789-SECRET-wxyz";
+
+/// #734: the report names the API key variable, and shows only the last
+/// characters of its value, so a report pasted for help does not give
+/// the key away.
+#[test]
+fn the_report_hides_the_api_key() {
+    let (home, packs) = fixture("api_key", CONFIG, &[]);
+    let report = stdout(&recon_with(
+        &home,
+        &packs,
+        &["--print-startup"],
+        &[("RECON_LLM_API_KEY", Path::new(KEY))],
+    ));
+    assert!(!report.contains(KEY), "the key in:\n{report}");
+    let line = report
+        .lines()
+        .find(|line| line.contains("RECON_LLM_API_KEY"))
+        .unwrap_or_else(|| panic!("no RECON_LLM_API_KEY in:\n{report}"));
+    assert!(line.contains("wxyz"), "{line}");
+    assert!(!line.contains("SECRET"), "{line}");
+}
+
+/// #734: the start-up snapshot in the log file holds the API key's name
+/// and only its last characters. Each run writes the log, so a key in it
+/// stays on disk after the run.
+#[test]
+fn the_log_hides_the_api_key() {
+    let (home, packs) = fixture("api_key_log", CONFIG, &[]);
+    let input = home.join("input.log");
+    fs::write(&input, "one line\n").expect("write input");
+    let log = home.join("recon.log");
+    let out = recon_with(
+        &home,
+        &packs,
+        &["--emit", "lines", input.to_str().expect("utf-8 path")],
+        &[
+            ("RECON_LOG", &log),
+            ("RUST_LOG", Path::new("debug")),
+            ("RECON_LLM_API_KEY", Path::new(KEY)),
+        ],
+    );
+    stdout(&out);
+    let written = fs::read_to_string(&log).expect("the log file");
+    assert!(!written.contains(KEY), "the key in:\n{written}");
+    let line = written
+        .lines()
+        .find(|line| line.contains("RECON_LLM_API_KEY"))
+        .unwrap_or_else(|| panic!("no RECON_LLM_API_KEY in:\n{written}"));
+    assert!(line.contains("wxyz"), "{line}");
+}

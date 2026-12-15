@@ -309,7 +309,7 @@ pub fn start() -> Result<Start> {
             config_files: &config.config_files,
             config_path: &config.path_entries,
             keymap_sources: &overlay.sources,
-            env: crate::config::recon_env(),
+            env: crate::config::recon_env(config.api_key_env()),
             read: &loaded.files,
             skipped: &loaded.skipped,
             merged: &merged,

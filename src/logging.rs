@@ -76,7 +76,7 @@ pub fn startup_snapshot(startup: &Startup) {
     for file in &config.config_files {
         log::debug!("config file: {}", file.display());
     }
-    for (name, value) in crate::config::recon_env() {
+    for (name, value) in crate::config::recon_env(config.api_key_env()) {
         log::debug!("environment: {name}={value}");
     }
     for entry in &config.path_entries {

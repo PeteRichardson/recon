@@ -1369,7 +1369,8 @@ not listed or unlisted in the set picker: they are in force while their file
 is on the path.
 
 `recon --print-startup` shows the result of all of this in one place, and
-exits. It names the config files, the `RECON_*` variables and the config path,
+exits. It names the config files, the `RECON_*` variables (with the API
+key masked) and the config path,
 the set files that recon read, and each set file that it skipped, with the
 reason. Then it gives the file of each alias, command, `[[filetype]]` row
 and changed key, with what it hides or what hides it, and every startup
@@ -1641,7 +1642,9 @@ providers, and Gemini through its compatibility endpoint — and any
 Anthropic endpoint works. A server that speaks neither can be fronted by
 LiteLLM or OpenRouter, which normalize their protocols to OpenAI's. The API
 key lives in the environment, in the variable `api_key_env` names; a local
-server needs none.
+server needs none. `--print-startup` and the log show that variable with
+only the last 4 characters of the key (`****wxyz`), and no characters of a
+key shorter than 12.
 
 The panel then has a **request** line under the pattern. `Ctrl-g` moves the
 keys to it, and it is also in the `Tab` ring between the pattern and the

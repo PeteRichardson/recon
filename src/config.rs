@@ -806,20 +806,51 @@ pub enum PrintKeymap {
 /// module's own path, so the records here need no `target:`.
 pub const LOAD_LOG: &str = "recon::config";
 
+/// The variable that holds the model's API key when `[model]` names none:
+/// the key for providers that need one, `Anthropic` and some clouds that
+/// speak the `OpenAI` protocol. A local server needs none.
+pub const DEFAULT_API_KEY_ENV: &str = "RECON_LLM_API_KEY";
+
 /// The `RECON_*` variables, by name, for the start-up log and
 /// `--print-startup` (#628). Lossy, so a variable that is not UTF-8 is
-/// still shown and never stops recon.
+/// still shown and never stops recon. The value of `key_env`, the API key,
+/// is masked (#734): a report or a log pasted for help must not give the
+/// key away.
 #[must_use]
-pub fn recon_env() -> std::collections::BTreeMap<String, String> {
-    std::env::vars_os()
+pub fn recon_env(key_env: &str) -> std::collections::BTreeMap<String, String> {
+    recon_vars(std::env::vars_os(), key_env)
+}
+
+/// [`recon_env`] over `vars`, not the process environment.
+fn recon_vars(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    key_env: &str,
+) -> std::collections::BTreeMap<String, String> {
+    vars.into_iter()
         .map(|(name, value)| {
-            (
-                name.to_string_lossy().into_owned(),
-                value.to_string_lossy().into_owned(),
-            )
+            let name = name.to_string_lossy().into_owned();
+            let value = value.to_string_lossy();
+            let value = if name == key_env {
+                masked(&value)
+            } else {
+                value.into_owned()
+            };
+            (name, value)
         })
         .filter(|(name, _)| name.starts_with("RECON_"))
         .collect()
+}
+
+/// `value` with all but its last 4 characters hidden, so that the user can
+/// tell which key is set. A value of fewer than 12 characters shows none:
+/// its last 4 would be too much of it.
+fn masked(value: &str) -> String {
+    let count = value.chars().count();
+    if count < 12 {
+        return "****".to_string();
+    }
+    let tail: String = value.chars().skip(count - 4).collect();
+    format!("****{tail}")
 }
 
 /// What `--print-startup` lists (#628).
@@ -2145,6 +2176,16 @@ impl Config {
         }
     }
 
+    /// The environment variable that holds the model's API key: the one
+    /// `[model] api_key_env` names, or [`DEFAULT_API_KEY_ENV`].
+    #[must_use]
+    pub fn api_key_env(&self) -> &str {
+        self.model
+            .as_ref()
+            .and_then(|model| model.api_key_env.as_deref())
+            .unwrap_or(DEFAULT_API_KEY_ENV)
+    }
+
     /// The warning that `--filter-path` or `RECON_FILTER_PATH` is set: the
     /// old name, which still appends its directories (#730).
     #[must_use]
@@ -2501,6 +2542,38 @@ mod tests {
     use super::*;
     use crate::keymap::Keymap;
     use crate::keymap::config::{KeymapConfig, build};
+
+    /// #734: the key variable `[model] api_key_env` names keeps its name and
+    /// shows only its last 4 characters; a short key shows none; another
+    /// variable, and a non-`RECON_` one, are as they were.
+    #[test]
+    fn recon_vars_masks_only_the_api_key() {
+        let vars = [
+            ("RECON_MY_KEY", "sk-0123456789-abcd"),
+            ("RECON_LLM_API_KEY", "not-the-key-here"),
+            ("RECON_EDITOR", "hx"),
+            ("HOME", "/home/me"),
+        ];
+        let shown = recon_vars(
+            vars.iter().map(|(n, v)| ((*n).into(), (*v).into())),
+            "RECON_MY_KEY",
+        );
+        let expected: std::collections::BTreeMap<String, String> = [
+            ("RECON_MY_KEY", "****abcd"),
+            ("RECON_LLM_API_KEY", "not-the-key-here"),
+            ("RECON_EDITOR", "hx"),
+        ]
+        .into_iter()
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+        assert_eq!(shown, expected);
+
+        let short = recon_vars(
+            std::iter::once(("RECON_LLM_API_KEY".into(), "abc12345".into())),
+            DEFAULT_API_KEY_ENV,
+        );
+        assert_eq!(short["RECON_LLM_API_KEY"], "****");
+    }
 
     /// Parse `args` as the command line, with every `env =` switched off.
     ///

@@ -87,7 +87,8 @@ the process ID in each record to separate them.
   started: '` to find the start of each session.
 - **At the start:** the version (`version:`, the same text as `recon -V`,
   with the commit), the arguments, TUI or batch mode and
-  the reason, each config file, each `RECON_*` variable that is set, each
+  the reason, each config file, each `RECON_*` variable that is set (the
+  API key shows only its last 4 characters), each
   entry of the config path, each filter set (listed or not, enabled or not), the number of
   keymap overrides, the syntax theme and the background (each with `set`
   or `default`), the image protocol and the reason, the screen (stderr or
