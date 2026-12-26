@@ -740,8 +740,8 @@ impl KindSet {
     }
 }
 
-/// What [`code`] finds in a file: the kinds each line starts, and
-/// the extent of each code item with a body.
+/// What [`code_items`] finds in a file: the kinds each line starts, the
+/// extent of each code item with a body, and the name of each code item.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CodeItems {
     /// One set per line, by row.
@@ -754,6 +754,27 @@ pub(crate) struct CodeItems {
     /// body, so a code filter does not keep it (#612); `>` still
     /// reveals the extent.
     pub(crate) keeps_end_lines: bool,
+    /// One entry per named code item, in row order. A line can start more
+    /// than one; a code item whose name the scan cannot see has none.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "jump to definition (#737) reads it")
+    )]
+    pub(crate) names: Vec<Name>,
+}
+
+/// The name of one code item (#736), so that a code item can be found by
+/// its name.
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "jump to definition (#737) reads it")
+)]
+pub(crate) struct Name {
+    /// The line that starts the code item.
+    pub(crate) row: usize,
+    pub(crate) kind: Kind,
+    pub(crate) text: String,
 }
 
 /// The rows of one code item, from the line that starts it to its end
@@ -790,15 +811,19 @@ impl KindScopes {
         }
     }
 
-    /// What one token says about its line. `text` is the token's own text;
+    /// What one token says about its line. `token` is the token's own text;
     /// `stack` the scopes open over it, innermost last.
-    fn note(&self, stack: &[Scope], text: &str, named: &mut KindSet, keyworded: &mut KindSet) {
-        let text = text.trim();
-        if text.is_empty() {
+    fn note(&self, stack: &[Scope], token: &str, line: &mut LineNotes) {
+        let text = token.trim();
+        // A blank token can only carry on a name the one before it started.
+        if text.is_empty() && line.open_names.is_empty() {
             return;
         }
+        let mut open_names = KindSet::EMPTY;
         for &(kind, scope) in &self.named {
-            if !stack.iter().any(|open| scope.is_prefix_of(*open)) {
+            // A kind with several scopes takes one name from a token that is
+            // under two of them.
+            if open_names.contains(kind) || !stack.iter().any(|open| scope.is_prefix_of(*open)) {
                 continue;
             }
             // The Rust grammar names a closure's binding `entity.name.function`
@@ -815,19 +840,81 @@ impl KindScopes {
             {
                 continue;
             }
-            named.insert(kind);
+            if line.open_names.contains(kind) {
+                // The token before is part of this name too: the Markdown
+                // grammar splits a heading at its inline code.
+                let (_, name, _) = line
+                    .names
+                    .iter_mut()
+                    .rev()
+                    .find(|&&mut (of, _, by_keyword)| of == kind && !by_keyword)
+                    .expect("the name the previous token started");
+                name.push_str(token);
+            } else if text.is_empty() {
+                continue;
+            } else {
+                line.named.insert(kind);
+                line.names
+                    .push((kind, token.trim_start().to_string(), false));
+            }
+            open_names.insert(kind);
         }
-        if stack
+        line.open_names = open_names;
+        if text.is_empty() {
+            return;
+        }
+        let keyword = stack
             .iter()
-            .any(|open| self.storage_type.is_prefix_of(*open))
-        {
+            .any(|open| self.storage_type.is_prefix_of(*open));
+        // The token after a declaration keyword names its code item for the
+        // fallback, if it starts with an identifier: `class Canvas {`. A
+        // second keyword (`class func`) or a symbol (`func +`) is no name.
+        let awaiting = std::mem::take(&mut line.awaiting);
+        if let Some(name) = identifier(text).filter(|_| !keyword) {
+            for kind in Kind::ALL {
+                if awaiting.contains(kind) {
+                    line.names.push((kind, name.to_string(), true));
+                }
+            }
+        }
+        if keyword {
             for kind in Kind::ALL {
                 if kind.keywords().contains(&text) {
-                    keyworded.insert(kind);
+                    line.keyworded.insert(kind);
+                    line.awaiting.insert(kind);
                 }
             }
         }
     }
+}
+
+/// What the tokens of one line say about it, as [`KindScopes::note`]
+/// gathers them in line order.
+#[derive(Default)]
+struct LineNotes {
+    /// The kinds the grammar names on the line.
+    named: KindSet,
+    /// The kinds whose declaration keyword is on the line.
+    keyworded: KindSet,
+    /// Each name on the line, in order, and whether it is the word after a
+    /// keyword: such a name counts only where the fallback does. A name from
+    /// the grammar can end in white space until the line is done.
+    names: Vec<(Kind, String, bool)>,
+    /// The kinds whose name the previous token was part of: the next token
+    /// can add to it.
+    open_names: KindSet,
+    /// The kinds whose keyword was the last token that is not blank.
+    awaiting: KindSet,
+}
+
+/// The identifier `text` starts with, if any: a letter or `_`, then
+/// letters, digits and `_`.
+fn identifier(text: &str) -> Option<&str> {
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(text.len());
+    let word = &text[..end];
+    word.starts_with(|c: char| !c.is_numeric()).then_some(word)
 }
 
 /// Which code-item kinds each line of `lines`, read from `path`, starts —
@@ -858,6 +945,12 @@ impl KindScopes {
 /// whose stack ends no deeper than that. A code item with no body opens
 /// nothing and has no extent. Python opens no such scope: its extents come
 /// from indentation instead, in [`indented_extents`].
+///
+/// The same pass also keeps each code item's *name* (#736), from the same
+/// two signals: the text under the `entity.name.<kind>` scope, or, for a
+/// kind the fallback carries, the identifier that starts the next token
+/// after the keyword. That second one is a heuristic. A code item with no
+/// identifier after its keyword on the same line has no name.
 #[must_use]
 pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     let syntax = detect(path, lines.get(0).as_deref())?;
@@ -866,6 +959,7 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     let mut stack = ScopeStack::new();
     let mut named = vec![KindSet::EMPTY; lines.len()];
     let mut keyworded = vec![KindSet::EMPTY; lines.len()];
+    let mut names = Vec::new();
     // Each line that may start a code item with a body, and the depth of
     // the stack before it: innermost last.
     let mut open: Vec<(usize, usize)> = Vec::new();
@@ -890,15 +984,11 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
             continue;
         };
         let mut last = 0;
+        let mut notes = LineNotes::default();
         let mut note = |stack: &ScopeStack, start: usize, end: usize| {
             let end = end.min(line.len());
             if start < end {
-                scopes.note(
-                    stack.as_slice(),
-                    &line[start..end],
-                    &mut named[row],
-                    &mut keyworded[row],
-                );
+                scopes.note(stack.as_slice(), &line[start..end], &mut notes);
             }
         };
         for (pos, op) in &ops {
@@ -909,6 +999,12 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
             last = *pos;
         }
         note(&stack, last, line.len());
+        named[row] = notes.named;
+        keyworded[row] = notes.keyworded;
+        names.extend(notes.names.into_iter().map(|(kind, mut text, by_keyword)| {
+            text.truncate(text.trim_end().len());
+            (Name { row, kind, text }, by_keyword)
+        }));
         if indented {
             continue;
         }
@@ -949,10 +1045,18 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         // A line the fallback did not keep starts nothing, so it has no extent.
         extents.retain(|extent| !kinds[extent.start].is_empty());
     }
+    // The word after a keyword names a code item only where the fallback
+    // made it one.
+    let names = names
+        .into_iter()
+        .filter(|(name, by_keyword)| !by_keyword || !seen_named.contains(&name.kind))
+        .map(|(name, _)| name)
+        .collect();
     Some(CodeItems {
         kinds,
         extents,
         keeps_end_lines: !indented,
+        names,
     })
 }
 
@@ -1128,6 +1232,148 @@ func topLevel() {}
         assert_eq!(rows_of(Kind::Function, "a.swift", SWIFT), vec![1, 2, 6]);
         assert_eq!(rows_of(Kind::Struct, "a.swift", SWIFT), vec![4]);
         assert_eq!(rows_of(Kind::Enum, "a.swift", SWIFT), vec![5]);
+    }
+
+    // ---- names (#736) -----------------------------------------------------
+
+    /// Each named code item of `text`, as `(row, kind, name)`.
+    fn names_of(file: &str, text: &str) -> Vec<(usize, Kind, String)> {
+        let lines = lines(text);
+        code_items(Path::new(file), &lines)
+            .expect("a bundled grammar")
+            .names
+            .into_iter()
+            .map(|name| (name.row, name.kind, name.text))
+            .collect()
+    }
+
+    fn named(items: &[(usize, Kind, &str)]) -> Vec<(usize, Kind, String)> {
+        items
+            .iter()
+            .map(|&(row, kind, text)| (row, kind, text.to_string()))
+            .collect()
+    }
+
+    /// The name under each `entity.name.*` scope. The closure binding on
+    /// row 5 starts no function, so it has no name either.
+    #[test]
+    fn rust_code_items_keep_their_names() {
+        assert_eq!(
+            names_of("a.rs", RUST),
+            named(&[
+                (0, Kind::Function, "top"),
+                (1, Kind::Struct, "Point"),
+                (2, Kind::Enum, "Shape"),
+                (3, Kind::Impl, "Point"),
+                (4, Kind::Function, "method"),
+            ])
+        );
+    }
+
+    #[test]
+    fn python_code_items_keep_their_names() {
+        assert_eq!(
+            names_of("a.py", PYTHON),
+            named(&[
+                (0, Kind::Class, "Canvas"),
+                (1, Kind::Function, "draw"),
+                (4, Kind::Function, "main"),
+            ])
+        );
+    }
+
+    /// `struct point p;` on row 2 starts no struct, so its `point` is no
+    /// name: the keyword fallback stays off where the grammar names.
+    #[test]
+    fn c_code_items_keep_their_names() {
+        assert_eq!(
+            names_of("a.c", C),
+            named(&[(0, Kind::Struct, "point"), (1, Kind::Function, "main")])
+        );
+    }
+
+    /// Swift names nothing, so each name is the identifier after its
+    /// declaration keyword.
+    #[test]
+    fn swift_code_items_are_named_after_their_keywords() {
+        assert_eq!(
+            names_of("a.swift", SWIFT),
+            named(&[
+                (0, Kind::Class, "Canvas"),
+                (1, Kind::Function, "draw"),
+                (2, Kind::Function, "make"),
+                (4, Kind::Struct, "Point"),
+                (5, Kind::Enum, "Shape"),
+                (6, Kind::Function, "topLevel"),
+            ])
+        );
+    }
+
+    /// A line that starts two code items keeps both names. The Rust grammar
+    /// names only the type of `impl Area for Point`, so that line has one.
+    #[test]
+    fn a_line_keeps_each_name_it_starts() {
+        assert_eq!(
+            names_of("b.rs", RUST_MORE),
+            named(&[
+                (0, Kind::Type, "Alias"),
+                (1, Kind::Trait, "Area"),
+                (1, Kind::Function, "area"),
+                (2, Kind::Impl, "Point"),
+                (3, Kind::Function, "area"),
+                (5, Kind::Module, "inner"),
+                (6, Kind::Constant, "LIMIT"),
+                (7, Kind::Macro, "say"),
+            ])
+        );
+        assert_eq!(
+            names_of("b.swift", SWIFT_MORE),
+            named(&[
+                (0, Kind::Trait, "Drawable"),
+                (0, Kind::Function, "draw"),
+                (1, Kind::Impl, "Canvas"),
+                (1, Kind::Function, "clear"),
+                (2, Kind::Type, "Handler"),
+                (3, Kind::Struct, "Point"),
+            ])
+        );
+    }
+
+    /// The Markdown grammar splits a heading at its inline code, but the
+    /// tokens under one name scope are one name.
+    #[test]
+    fn a_name_in_several_tokens_is_one_name() {
+        let text = "\
+# Hello world
+## The `code` item
+";
+        assert_eq!(
+            names_of("a.md", text),
+            named(&[
+                (0, Kind::Section, "Hello world"),
+                (1, Kind::Section, "The `code` item"),
+            ])
+        );
+    }
+
+    /// A keyword with no identifier after it on its line starts a code item
+    /// with no name: an operator, a second keyword, or the end of the line.
+    #[test]
+    fn a_keyword_with_no_identifier_after_it_names_nothing() {
+        let text = "\
+func +(a: Int, b: Int) -> Int { a }
+class Canvas {
+    class func shared() -> Canvas { Canvas() }
+}
+struct
+Point {}
+";
+        assert_eq!(rows_of(Kind::Function, "c.swift", text), vec![0, 2]);
+        assert_eq!(rows_of(Kind::Struct, "c.swift", text), vec![4]);
+        assert_eq!(
+            names_of("c.swift", text),
+            named(&[(1, Kind::Class, "Canvas"), (2, Kind::Function, "shared")])
+        );
     }
 
     // ---- the seven kinds #141 added -------------------------------------
