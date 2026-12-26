@@ -756,20 +756,12 @@ pub(crate) struct CodeItems {
     pub(crate) keeps_end_lines: bool,
     /// One entry per named code item, in row order. A line can start more
     /// than one; a code item whose name the scan cannot see has none.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "jump to definition (#737) reads it")
-    )]
     pub(crate) names: Vec<Name>,
 }
 
 /// The name of one code item (#736), so that a code item can be found by
 /// its name.
 #[derive(Debug, Clone)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "jump to definition (#737) reads it")
-)]
 pub(crate) struct Name {
     /// The line that starts the code item.
     pub(crate) row: usize,

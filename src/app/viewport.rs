@@ -27,6 +27,9 @@ use crate::filter::Verdict;
 use crate::keymap::ActionId;
 use crate::widgets;
 
+/// What `*` and `D` say when the cursor is on no word.
+pub(super) const NO_WORD: &str = "no word under the cursor";
+
 /// The one definition of an interesting line, shared by every query that
 /// steps or lands on one.
 pub(crate) fn is_interesting(verdict: Verdict) -> bool {
@@ -528,22 +531,27 @@ fn word_around(line: &str, col: usize) -> Option<&str> {
     Some(&line[byte_start..byte_end])
 }
 
+/// A character of a word that `*` and `D` take: a letter, a digit or `_`,
+/// so that a mangled symbol stays whole.
+pub(super) fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
 /// `word_around` as a character range, `start..end`, for a double-click
 /// that wants to select the word rather than read it (#67).
 pub(crate) fn word_span(line: &str, col: usize) -> Option<(usize, usize)> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let chars: Vec<char> = line.chars().collect();
     let &at = chars.get(col)?;
-    if !is_word(at) {
+    if !is_word_char(at) {
         return None;
     }
     let start = chars[..col]
         .iter()
-        .rposition(|&c| !is_word(c))
+        .rposition(|&c| !is_word_char(c))
         .map_or(0, |i| i + 1);
     let end = chars[col..]
         .iter()
-        .position(|&c| !is_word(c))
+        .position(|&c| !is_word_char(c))
         .map_or(chars.len(), |i| col + i);
     Some((start, end))
 }

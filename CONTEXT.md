@@ -191,7 +191,8 @@ _Avoid_: context (that is a *Sense*), `-A`/`-B`/`-C` (those are grep's names)
 One function, class, struct, enum, type, trait, module, impl, constant, macro
 or section in a source file, as the syntax grammar finds it: one of
 syntect's code items (its "definitions"). A *Code filter* selects one kind of them.
-_Avoid_: definition, syntax definition, code definition, symbol
+_Avoid_: definition (that is a code item that a name names, see *Definition*),
+syntax definition, code definition, symbol
 
 **Code filter**:
 A filter in the built-in `code` set that matches the lines that start
@@ -204,6 +205,12 @@ The lines of one code item, from the line that starts it to its *end line*.
 A code item with no body, such as a function signature in a trait, has no
 extent.
 _Avoid_: span, scope (that is the grammar's word), body
+
+**Definition** (of a name):
+A code item whose name is that name, in the same file. A name can have more
+than one definition, and a name that the file only uses has none. `D` goes
+from the word under the cursor to one of its definitions.
+_Avoid_: declaration, symbol, target, tag
 
 **End line**:
 The last line of a code item's *extent*, usually the line with its closing
@@ -329,7 +336,8 @@ and only whether it renders bright or dim changes (see *Neighbor lines*).
 A range of lines that the user makes visible in hide mode with `>`, for the
 session. On a line that starts or ends a code item with an *extent*, the
 range is that extent; on another line, it is the hidden lines up to the next
-visible line. A reveal can be inside another reveal. `<` closes the smallest
+visible line. `D` also makes a reveal when it goes to a hidden *definition*:
+that range is the one line. A reveal can be inside another reveal. `<` closes the smallest
 reveal that holds the cursor. A revealed line shows as it would with no
 filter enabled, unless a filter matches it; an exclude filter still removes
 it. `:w` and `q` write the revealed lines; batch mode has no reveals.

@@ -3,6 +3,7 @@
 use super::loading::Landing;
 use super::prompt::{PromptKind, SearchPrompt};
 use super::search::Search;
+use super::viewport::NO_WORD;
 use super::{App, AppState};
 use crate::views::Extent;
 use crate::widgets::{self, Action, Focus};
@@ -112,7 +113,7 @@ impl App<'_> {
                         }
                         Err(_) => self.report("could not search for that word", true),
                     },
-                    None => self.report("no word under the cursor", false),
+                    None => self.report(NO_WORD, false),
                 }
             }
             // Visual mode's `Esc` takes precedence over the search layers
@@ -278,6 +279,7 @@ impl App<'_> {
             A::ViewToggleMinimap => self.minimap.shown = !self.minimap.shown,
             A::ViewReveal => self.reveal(),
             A::ViewRevealClose => self.close_reveal(),
+            A::ViewDefinition => self.jump_to_definition(),
             // Everything else in the view scope is the widget's own, carried
             // out by `FileView::perform` — the same shape as
             // `Explorer::perform` (#373).

@@ -945,13 +945,14 @@ cursor's line to the next visible line, with no limit. On a line that starts
 or ends a code item with an end line (see
 [code filters](#code-filters)), `>` reveals that code item
 instead: the whole function, impl or type. The extents come from the grammar
-pass that a code filter runs, so a file no code filter has read
+pass that a code filter or `D` runs, so a file that neither has read
 uses the gap rule. A revealed line shows
 as it would with no filter on, in full syntax colour, unless a filter
 matches it, and an exclude filter still removes it. `<` hides the lines again
 and puts the cursor on the first line of the reveal. A reveal can be inside
 another: `>` on a revealed line makes a smaller one, which stays when you
-close the outer one with `<`. `view.reveal.close.all` in the
+close the outer one with `<`. When `D` goes to a definition that the
+filters hide, it reveals that one line. `view.reveal.close.all` in the
 [command palette](#the-command-palette) closes them all. A change to the
 filters keeps the reveals, as does a visit to another file; a reload of a
 file that changed removes them. `:w` and `q` write the revealed lines; batch
@@ -2059,6 +2060,7 @@ File view pane (`src/widgets/fileview.rs`) — its own verbs; the shared motions
 | `M` | Hide / show the minimap | `view.toggle.minimap` |
 | `>` / `<` | In hide mode, **reveal** the extent of the code item that the cursor's line starts or ends, or else the hidden lines from the cursor's line to the next visible line / hide them again: `<` closes the smallest reveal that holds the cursor and puts the cursor on its first line — see [reveals](#filter-sets) | `view.reveal` / `view.reveal.close` |
 | `*` | Set the search to the word under the cursor — a run of letters, digits and `_`, so a mangled symbol stays whole — and move to its next hit, as `n` would. `* p` makes it a numbered filter | `global.search.word` |
+| `D` | Go to the **definition** of the word under the cursor, by the rule of `*`: the code item of that name in the same file, with the cursor on its name. With more than one, the nearest above the cursor first, then each `D` goes to the next, round the file; the status line counts them (`definition 2/5`). In hide mode `D` reveals the definition's line when the filters hide it | `view.definition` |
 | `v` / `V` | Start a selection by character / by whole lines; press the same key again to end it, or the other to switch between them. The motions grow it | `global.visual.char` / `global.visual.line` |
 | `y` | Copy the selection to the clipboard and end the selection. `Ctrl-y` still scrolls | `global.yank` |
 | `Esc` | End the selection. With none, this is the global `Esc` and clears the search instead | `global.escape` |

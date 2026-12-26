@@ -452,6 +452,11 @@ pub const KEYMAP: &[Section] = &[
                 names: &["global.search.word"],
             },
             Binding {
+                keys: &["D"],
+                action: "Go to the definition of the word under the cursor",
+                names: &["view.definition"],
+            },
+            Binding {
                 keys: &["v", "V"],
                 action: "Select by character / by line; again to end",
                 names: &["global.visual.char", "global.visual.line"],
@@ -1396,14 +1401,14 @@ mod tests {
     /// #586 to 67, and the `>`/`<` row of #609 to 68, and the tour
     /// controls' section of #673 — its title, its blank line, and its
     /// four rows, the next act's keys split in two for the width budget —
-    /// to 71); adding a row without
+    /// to 71, and the `D` row of #737 to 72); adding a row without
     /// raising the height would drop it off the bottom, which is a
     /// `shown(&columns) == rows.len()` failure below, not a width one.
     #[test]
     fn a_normal_terminal_shows_the_whole_keymap() {
         let rows = rows(&crate::keymap::Keymap::default());
 
-        let columns = layout(&rows, inner(150, 71));
+        let columns = layout(&rows, inner(150, 72));
 
         assert_eq!(shown(&columns), rows.len(), "the keymap did not fit");
         assert!(

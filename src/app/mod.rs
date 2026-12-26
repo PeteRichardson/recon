@@ -7,6 +7,7 @@
 
 mod actions;
 mod collect;
+mod definition;
 mod demo;
 mod events;
 mod files_from;

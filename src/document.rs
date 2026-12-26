@@ -181,6 +181,16 @@ impl Document {
         self.verdicts_written(filters);
     }
 
+    /// The code items of the file. The grammar pass runs on the first call
+    /// when no code filter ran it, and the document keeps its answer, as
+    /// it keeps a code filter's (#737).
+    pub(crate) fn scanned_code_items(&mut self) -> Arc<CodeItems> {
+        Arc::clone(
+            self.code_items
+                .get_or_insert_with(|| code_items(self.path.as_deref(), &self.lines)),
+        )
+    }
+
     /// After the verdicts are written from row 0: what they depend on, and
     /// what depends on them.
     fn verdicts_written(&mut self, filters: &ActiveFilters) {
@@ -368,6 +378,22 @@ impl Document {
         }
         self.recompute_visible();
         Some(range)
+    }
+
+    /// Reveal `row` alone when the filters hide it (#737), so that a jump
+    /// to it lands there. `false` when `row` shows already, or when an
+    /// exclude filter removes it, which no reveal shows.
+    pub fn reveal_line(&mut self, row: usize) -> bool {
+        let hidden = self
+            .verdicts
+            .get(row)
+            .is_some_and(|&verdict| verdict != Verdict::Excluded)
+            && self.visible_position(row).is_none();
+        if hidden {
+            self.reveals.push(row..row + 1);
+            self.recompute_visible();
+        }
+        hidden
     }
 
     /// The rows of the smallest code item that starts or ends on `row`,

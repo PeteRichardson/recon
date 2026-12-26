@@ -240,6 +240,9 @@ pub(crate) enum ActionId {
     ViewReveal,
     /// `<`: close the reveal that holds the cursor (#609).
     ViewRevealClose,
+    /// `D`: go to the code item that the word under the cursor names, in
+    /// the same file (#737).
+    ViewDefinition,
     ViewScrollDown,
     ViewScrollUp,
     ViewHalfPageDown,
@@ -442,6 +445,7 @@ impl ActionId {
             Self::ViewToggleMinimap => "view.toggle.minimap",
             Self::ViewReveal => "view.reveal",
             Self::ViewRevealClose => "view.reveal.close",
+            Self::ViewDefinition => "view.definition",
             Self::ViewScrollDown => "view.scroll.down",
             Self::ViewScrollUp => "view.scroll.up",
             Self::ViewHalfPageDown => "view.halfpage.down",
@@ -643,6 +647,7 @@ pub(crate) const DEFAULT: &[(Scope, &str, ActionId)] = &[
     (Scope::View, "M", ActionId::ViewToggleMinimap),
     (Scope::View, ">", ActionId::ViewReveal),
     (Scope::View, "<", ActionId::ViewRevealClose),
+    (Scope::View, "D", ActionId::ViewDefinition),
     (Scope::View, "Ctrl-e", ActionId::ViewScrollDown),
     (Scope::View, "Ctrl-y", ActionId::ViewScrollUp),
     (Scope::View, "Ctrl-d", ActionId::ViewHalfPageDown),

@@ -103,6 +103,14 @@ impl App<'_> {
         Ok(())
     }
 
+    /// Reveal the line `source` alone when hide mode hides it, for a jump
+    /// to it (#737). The jump shows the reveal when it lands.
+    pub(super) fn reveal_line(&mut self, source: usize) {
+        if self.document.reveal_line(source) {
+            self.kept_reveals.remember(self.document.reveals());
+        }
+    }
+
     /// Keep the open file's reveals for its next load, and show them with
     /// the cursor on `source`.
     fn reveals_changed(&mut self, source: usize) {
