@@ -101,8 +101,13 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
     // `check_flags` has refused `-` with any `--emit` but `lines`. Stdin
     // is always followed, so `--follow` changes nothing here.
     if config.path_is_stdin() {
+        // `stream_stdin` flushes when no input waits, as `BufReader::buffer`
+        // shows. `Stdin` keeps its own buffer private.
+        #[allow(unknown_lints, reason = "clippy before 1.101 has no `bufreader_stdin`")]
+        #[expect(clippy::bufreader_stdin, reason = "see the comment above")]
+        let stdin = io::BufReader::new(io::stdin());
         return Ok(summarize(collect_stdin(
-            io::BufReader::new(io::stdin()),
+            stdin,
             &filters,
             config.line_numbers,
             out,
