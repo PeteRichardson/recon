@@ -68,6 +68,12 @@ fn main() -> Result<ExitCode> {
         startup.config.icons_setting(),
         startup.config.background(),
     );
+    // The folder that keeps the index of each project between sessions
+    // (#743).
+    startup.index_cache = recon::startup::index_cache_dir(
+        std::env::var("XDG_CACHE_HOME").ok().as_deref(),
+        std::env::var("HOME").ok().as_deref(),
+    );
     // Batch mode (#143, #439): `--batch`, or `--emit` with no terminal on
     // stdin. The result is computed and printed, with no TUI.
     let stdin_is_terminal = io::stdin().is_terminal();

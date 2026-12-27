@@ -7,7 +7,9 @@
 //! over. It reads only the files a grammar claims, on worker threads at a
 //! low priority, so that the view of the open file gets the CPU first
 //! (ADR 0007). The [`Index`] it makes keeps the stamp of each file, and a
-//! lookup reads a file again when it changed after the scan.
+//! lookup reads a file again when it changed after the scan. A scan that
+//! starts from the index of an earlier scan reads only the files that are
+//! new or changed since, and drops the files that are gone (#743).
 
 use crate::document::{self, Sniff};
 use crate::lines::Lines;
@@ -22,6 +24,10 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod cache;
+
+pub(crate) use cache::Cache;
+
 /// One definition the index holds: the line that starts a code item of
 /// the name looked up.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +41,8 @@ pub(crate) struct Entry {
 /// read, and its named code items.
 struct Record {
     stamp: Stamp,
-    names: Vec<Name>,
+    /// `None` when no grammar claims the file.
+    names: Option<Vec<Name>>,
 }
 
 /// The code items of a project, by name.
@@ -46,25 +53,36 @@ struct Record {
 /// their files by number.
 #[derive(Default)]
 pub(crate) struct Index {
-    /// Each file that has a named code item, by its number. A file that
-    /// has none after a change, or that is gone, keeps its number with no
-    /// items.
+    /// Each file the scan found, by its number, so that the next scan
+    /// reads only what changed. A file that is gone keeps its number.
     files: Vec<IndexedFile>,
     /// The number of each name.
     numbers: HashMap<Box<str>, u32>,
     /// The files that hold a code item of each name, by the number of the
     /// name.
     holders: Vec<Holders>,
-    /// The files a grammar claimed, with code items or not.
-    claimed: usize,
 }
 
 /// One file of the index, and the stamp it had when the index read it.
 struct IndexedFile {
     path: PathBuf,
     stamp: Stamp,
-    items: Box<[Item]>,
+    contents: Contents,
 }
+
+/// What the index knows of one file.
+enum Contents {
+    /// A grammar claims the file: its named code items, if any.
+    Items(Box<[Item]>),
+    /// No grammar claims the file: a binary file, a file larger than the
+    /// view reads whole, or text in no language recon knows.
+    Unclaimed,
+    Gone,
+}
+
+/// The stamp and the number of each file of an index that is not gone, by
+/// path: what a scan that starts from the index compares.
+type Known = HashMap<PathBuf, (Stamp, u32)>;
 
 /// One named code item of a file.
 struct Item {
@@ -124,12 +142,19 @@ impl Holders {
 impl Index {
     /// How many files a grammar claimed.
     pub(crate) fn files(&self) -> usize {
-        self.claimed
+        self.files
+            .iter()
+            .filter(|file| file.items().is_some())
+            .count()
     }
 
     /// How many named code items the index holds.
     pub(crate) fn items(&self) -> usize {
-        self.files.iter().map(|file| file.items.len()).sum()
+        self.files
+            .iter()
+            .filter_map(IndexedFile::items)
+            .map(<[Item]>::len)
+            .sum()
     }
 
     /// Every code item named `name`, by path and then by row.
@@ -148,7 +173,8 @@ impl Index {
             .iter()
             .flat_map(|&file| {
                 let file = &self.files[file as usize];
-                file.items
+                file.items()
+                    .unwrap_or_default()
                     .iter()
                     .filter(|item| item.name == number)
                     .map(|item| Entry {
@@ -162,40 +188,52 @@ impl Index {
         entries
     }
 
-    /// Add what the scan of one file found.
+    /// Add what the scan of a new file found.
     fn add(&mut self, path: PathBuf, record: Option<Record>) {
         let Some(record) = record else {
             return;
         };
-        self.claimed += 1;
-        if record.names.is_empty() {
-            return;
-        }
         let file = u32::try_from(self.files.len()).expect("fewer than 2^32 files");
         self.files.push(IndexedFile {
             path,
             stamp: record.stamp,
-            items: Box::default(),
+            contents: Contents::Unclaimed,
         });
-        self.fill(file, record.names);
+        self.set(file, Some(record));
     }
 
-    /// Give `file` the code items of `names`, and add the file to the
-    /// holders of each name.
-    fn fill(&mut self, file: u32, names: Vec<Name>) {
-        let items = names
-            .into_iter()
-            .map(|name| {
-                let number = self.number(name.text);
-                self.holders[number as usize].add(file);
-                Item {
-                    row: u32::try_from(name.row).expect("a row of a file of 10 MiB or less"),
-                    kind: name.kind,
-                    name: number,
-                }
-            })
-            .collect();
-        self.files[file as usize].items = items;
+    /// Give `file` what a read of it found: `None` when it is gone. Its
+    /// old code items leave the holders of their names, and the new ones
+    /// join them.
+    fn set(&mut self, file: u32, record: Option<Record>) {
+        let indexed = &mut self.files[file as usize];
+        if let Contents::Items(items) = std::mem::replace(&mut indexed.contents, Contents::Gone) {
+            for item in items {
+                self.holders[item.name as usize].remove(file);
+            }
+        }
+        let Some(record) = record else {
+            return;
+        };
+        self.files[file as usize].stamp = record.stamp;
+        self.files[file as usize].contents = match record.names {
+            Some(names) => Contents::Items(
+                names
+                    .into_iter()
+                    .map(|name| {
+                        let number = self.number(name.text);
+                        self.holders[number as usize].add(file);
+                        Item {
+                            row: u32::try_from(name.row)
+                                .expect("a row of a file of 10 MiB or less"),
+                            kind: name.kind,
+                            name: number,
+                        }
+                    })
+                    .collect(),
+            ),
+            None => Contents::Unclaimed,
+        };
     }
 
     /// The number of the name `text`. A new name gets the next number.
@@ -211,37 +249,71 @@ impl Index {
 
     /// Read `file` again if its stamp changed since the index read it.
     fn refresh(&mut self, file: u32) {
-        let indexed = &mut self.files[file as usize];
-        let now = stamp(&indexed.path).ok();
-        if now.is_some_and(|now| now == indexed.stamp) {
+        let indexed = &self.files[file as usize];
+        if stamp(&indexed.path).is_ok_and(|now| now == indexed.stamp) {
             return;
         }
-        for item in std::mem::take(&mut indexed.items) {
-            self.holders[item.name as usize].remove(file);
-        }
-        match now.and_then(|_| read(&self.files[file as usize].path)) {
-            Some(record) => {
-                self.files[file as usize].stamp = record.stamp;
-                self.fill(file, record.names);
-            }
-            None => self.claimed -= 1,
+        let record = read(&indexed.path);
+        self.set(file, record);
+    }
+
+    /// What a scan that starts from this index compares.
+    fn known(&self) -> Known {
+        self.files
+            .iter()
+            .zip(0..)
+            .filter(|(file, _)| !matches!(file.contents, Contents::Gone))
+            .map(|(file, number)| (file.path.clone(), (file.stamp, number)))
+            .collect()
+    }
+}
+
+impl IndexedFile {
+    /// The named code items of the file: `None` when no grammar claims it
+    /// or it is gone.
+    fn items(&self) -> Option<&[Item]> {
+        match &self.contents {
+            Contents::Items(items) => Some(items),
+            Contents::Unclaimed | Contents::Gone => None,
         }
     }
 }
 
-/// The code items of the file at `path`: `None` for a file no grammar
-/// claims, a binary file, or a file larger than the view reads whole.
+/// What the file at `path` holds: `None` when it is gone. A file no
+/// grammar claims has no names: a binary file, a file larger than the view
+/// reads whole, or text in no language recon knows.
 fn read(path: &Path) -> Option<Record> {
     let stamp = stamp(path).ok()?;
-    if stamp.1 > crate::views::read::MAX_PREVIEW_BYTES {
-        return None;
+    let names = (stamp.1 <= crate::views::read::MAX_PREVIEW_BYTES)
+        .then(|| read_lines(path))
+        .flatten()
+        .and_then(|lines| syntax::code_items(path, &lines))
+        .map(|items| items.names);
+    Some(Record { stamp, names })
+}
+
+/// What a scan learned of one file the walk found.
+enum Look {
+    /// The file has the stamp it had in the index the scan started from,
+    /// where it has this number.
+    Same(u32),
+    /// What a read of the file found, and its number in the index the
+    /// scan started from, when it was there.
+    Read(Option<u32>, Option<Record>),
+}
+
+/// Read the file at `path`, unless `known` has it with the stamp it has
+/// now.
+fn look(path: &Path, known: &Known) -> Look {
+    let was = known.get(path).copied();
+    if let Some((stamp_was, file)) = was
+        && stamp(path).is_ok_and(|now| now == stamp_was)
+    {
+        return Look::Same(file);
     }
-    let lines = read_lines(path)?;
-    let items = syntax::code_items(path, &lines)?;
-    Some(Record {
-        stamp,
-        names: items.names,
-    })
+    // A grammar that panics on one file costs that file, not the scan.
+    let record = std::panic::catch_unwind(|| read(path)).unwrap_or(None);
+    Look::Read(was.map(|(_, file)| file), record)
 }
 
 /// The lines of the text file at `path`, as the view reads them: `None`
@@ -277,11 +349,50 @@ fn walk(root: &Path) -> impl Iterator<Item = PathBuf> {
 pub(crate) struct Scan {
     root: PathBuf,
     started: Instant,
-    /// What the scan found so far.
-    index: Index,
-    /// The files read so far.
-    scanned: usize,
+    /// Whether the scan started from an index of the whole project.
+    complete: bool,
+    taken: Taken,
     source: Source,
+}
+
+/// What a scan took in so far.
+struct Taken {
+    /// The index the scan started from, with what the scan found so far.
+    index: Index,
+    /// Which files of the index the scan started from the walk found.
+    found: Vec<bool>,
+    /// The files the scan took in so far, read or not.
+    scanned: usize,
+    /// The files the scan read so far.
+    read: usize,
+}
+
+impl Taken {
+    fn new(index: Index) -> Self {
+        Self {
+            found: vec![false; index.files.len()],
+            index,
+            scanned: 0,
+            read: 0,
+        }
+    }
+
+    /// Take in what the scan learned of the file at `path`.
+    fn take(&mut self, path: PathBuf, look: Look) {
+        self.scanned += 1;
+        match look {
+            Look::Same(file) => self.found[file as usize] = true,
+            Look::Read(Some(file), record) => {
+                self.read += 1;
+                self.found[file as usize] = true;
+                self.index.set(file, record);
+            }
+            Look::Read(None, record) => {
+                self.read += 1;
+                self.index.add(path, record);
+            }
+        }
+    }
 }
 
 /// Where a scan's files come from.
@@ -292,11 +403,12 @@ enum Source {
     Here {
         files: std::vec::IntoIter<PathBuf>,
         listed: usize,
+        known: Known,
     },
     Threads {
         /// The files the walk found so far.
         listed: Arc<AtomicUsize>,
-        results: Receiver<(PathBuf, Option<Record>)>,
+        results: Receiver<(PathBuf, Look)>,
         _stop: StopOnDrop,
     },
 }
@@ -313,11 +425,20 @@ impl Drop for StopOnDrop {
 
 impl Scan {
     /// Start a scan of the project at `root`: one thread walks it, and
-    /// `workers` threads read the files the walk finds.
+    /// `workers` threads read the files the walk finds. A scan `from` the
+    /// index of an earlier scan reads only the files that are new or
+    /// changed since.
     ///
     /// # Errors
     /// The reason when no thread could start.
-    pub(crate) fn start(root: PathBuf, workers: usize) -> Result<Self, String> {
+    pub(crate) fn start(
+        root: PathBuf,
+        from: Option<Index>,
+        workers: usize,
+    ) -> Result<Self, String> {
+        let complete = from.is_some();
+        let taken = Taken::new(from.unwrap_or_default());
+        let known = Arc::new(taken.index.known());
         let listed = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (paths, queue) = mpsc::channel();
@@ -325,10 +446,15 @@ impl Scan {
         let (send, results) = mpsc::channel();
         let mut started = 0;
         for _ in 0..workers {
-            let (queue, send, cancel) = (Arc::clone(&queue), send.clone(), Arc::clone(&cancel));
+            let (queue, send, cancel, known) = (
+                Arc::clone(&queue),
+                send.clone(),
+                Arc::clone(&cancel),
+                Arc::clone(&known),
+            );
             let spawned = std::thread::Builder::new()
                 .name("recon-index".into())
-                .spawn(move || work(&queue, &send, &cancel));
+                .spawn(move || work(&queue, &send, &cancel, &known));
             started += usize::from(spawned.is_ok());
         }
         if started == 0 {
@@ -344,8 +470,8 @@ impl Scan {
         Ok(Self {
             root,
             started: Instant::now(),
-            index: Index::default(),
-            scanned: 0,
+            complete,
+            taken,
             source: Source::Threads {
                 listed,
                 results,
@@ -357,18 +483,21 @@ impl Scan {
     /// A scan that reads one file for each [`poll`](Self::poll), in the
     /// caller's thread, in the order of their paths.
     #[cfg(test)]
-    pub(crate) fn here(root: PathBuf) -> Self {
+    pub(crate) fn here(root: PathBuf, from: Option<Index>) -> Self {
         let mut files: Vec<PathBuf> = walk(&root).collect();
         files.sort();
+        let complete = from.is_some();
+        let taken = Taken::new(from.unwrap_or_default());
         Self {
             root,
             started: Instant::now(),
-            index: Index::default(),
-            scanned: 0,
+            complete,
             source: Source::Here {
                 listed: files.len(),
                 files: files.into_iter(),
+                known: taken.index.known(),
             },
+            taken,
         }
     }
 
@@ -384,12 +513,19 @@ impl Scan {
             Source::Here { listed, .. } => *listed,
             Source::Threads { listed, .. } => listed.load(Ordering::Relaxed),
         };
-        (self.scanned, listed)
+        (self.taken.scanned, listed)
     }
 
-    /// What the scan found so far.
+    /// Whether the index of the scan holds the whole project: an earlier
+    /// scan's, brought up to date as the scan goes on. A first scan has
+    /// only what it found so far.
+    pub(crate) fn complete(&self) -> bool {
+        self.complete
+    }
+
+    /// The index of the scan.
     pub(crate) fn index_mut(&mut self) -> &mut Index {
-        &mut self.index
+        &mut self.taken.index
     }
 
     /// Take in what the threads read since the last poll. `true` when the
@@ -397,20 +533,16 @@ impl Scan {
     pub(crate) fn poll(&mut self) -> bool {
         match &mut self.source {
             #[cfg(test)]
-            Source::Here { files, .. } => {
+            Source::Here { files, known, .. } => {
                 if let Some(path) = files.next() {
-                    let record = read(&path);
-                    self.index.add(path, record);
-                    self.scanned += 1;
+                    let look = look(&path, known);
+                    self.taken.take(path, look);
                 }
                 files.len() == 0
             }
             Source::Threads { results, .. } => loop {
                 match results.try_recv() {
-                    Ok((path, record)) => {
-                        self.index.add(path, record);
-                        self.scanned += 1;
-                    }
+                    Ok((path, look)) => self.taken.take(path, look),
                     Err(TryRecvError::Empty) => return false,
                     // Every worker is gone, and so all they read is in.
                     Err(TryRecvError::Disconnected) => return true,
@@ -419,10 +551,36 @@ impl Scan {
         }
     }
 
-    /// The root, the index the scan made, and how long the scan took.
-    pub(crate) fn finish(self) -> (PathBuf, Index, Duration) {
-        (self.root, self.index, self.started.elapsed())
+    /// What the scan made. A file of the index the scan started from that
+    /// the walk did not find is gone.
+    pub(crate) fn finish(self) -> Scanned {
+        let Taken {
+            mut index,
+            found,
+            read,
+            ..
+        } = self.taken;
+        for (file, found) in (0..).zip(found) {
+            if !found {
+                index.set(file, None);
+            }
+        }
+        Scanned {
+            took: self.started.elapsed(),
+            read,
+            root: self.root,
+            index,
+        }
     }
+}
+
+/// What a scan made, when it is done.
+pub(crate) struct Scanned {
+    pub(crate) root: PathBuf,
+    pub(crate) index: Index,
+    pub(crate) took: Duration,
+    /// How many files the scan read.
+    pub(crate) read: usize,
 }
 
 /// The walk thread: send each file to read to the workers, and count it.
@@ -437,11 +595,12 @@ fn list(root: &Path, paths: &Sender<PathBuf>, listed: &AtomicUsize, cancel: &Ato
     }
 }
 
-/// A worker thread: read the files from the queue until it closes.
+/// A worker thread: look at the files from the queue until it closes.
 fn work(
     queue: &Mutex<Receiver<PathBuf>>,
-    send: &Sender<(PathBuf, Option<Record>)>,
+    send: &Sender<(PathBuf, Look)>,
     cancel: &AtomicBool,
+    known: &Known,
 ) {
     lower_priority();
     loop {
@@ -452,9 +611,8 @@ fn work(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        // A grammar that panics on one file costs that file, not the scan.
-        let record = std::panic::catch_unwind(|| read(&path)).unwrap_or(None);
-        if send.send((path, record)).is_err() {
+        let look = look(&path, known);
+        if send.send((path, look)).is_err() {
             return;
         }
     }

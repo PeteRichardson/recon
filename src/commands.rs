@@ -89,6 +89,9 @@ pub(crate) enum Run {
     /// `index`: scan the code items of the project of the open file into
     /// the project index (#739).
     Index,
+    /// `index.clear`: delete the project index of the open file's project,
+    /// on disk too (#743).
+    ClearIndex,
 }
 
 impl Command {
@@ -107,7 +110,8 @@ impl Command {
             | Run::Alias
             | Run::Write(_)
             | Run::CloseReveals
-            | Run::Index => None,
+            | Run::Index
+            | Run::ClearIndex => None,
         }
     }
 
@@ -320,6 +324,12 @@ fn build() -> Vec<Command> {
             Argument::None,
             "Index the code items of the project of the open file",
             Run::Index,
+        ),
+        row(
+            &["index.clear"],
+            Argument::None,
+            "Delete the index of the project of the open file, on disk too",
+            Run::ClearIndex,
         ),
     ];
     for action in crate::keymap::every_action().filter(|a| is_command(*a)) {

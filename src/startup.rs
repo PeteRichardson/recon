@@ -11,6 +11,7 @@ use crate::config::{Config, PrintKeymap};
 use crate::filter::LoadedSet;
 use crate::keymap::Keymap;
 use color_eyre::Result;
+use std::path::PathBuf;
 
 /// Everything a session needs, once start-up has run.
 pub struct Startup {
@@ -40,6 +41,10 @@ pub struct Startup {
     /// resolves the setting against the host terminal, which a test never
     /// does: its rows stay exactly as they were.
     pub icons: crate::filetype::Icons,
+    /// The folder that keeps the index of each project between sessions
+    /// (#743). `None` until `main` names it, so a test keeps no index on
+    /// disk unless it names a folder.
+    pub index_cache: Option<PathBuf>,
 }
 
 /// A `Config` with nothing read from disk: the default keymap, no warnings
@@ -56,6 +61,7 @@ impl From<Config> for Startup {
             filter_sets: Vec::new(),
             demo: None,
             icons: crate::filetype::Icons::Off,
+            index_cache: None,
         }
     }
 }
@@ -73,6 +79,23 @@ impl Startup {
         }
         Ok(())
     }
+}
+
+/// The folder that keeps the index of each project between sessions
+/// (#743): `recon/index` under `$XDG_CACHE_HOME`, else under the cache
+/// folder of the system, `~/Library/Caches` on macOS and `~/.cache`
+/// elsewhere. `None` when neither names a home.
+///
+/// The environment as arguments, for the reason `logfile::default_path`
+/// takes it so.
+#[must_use]
+pub fn index_cache_dir(xdg_cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    let fallback = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    Some(crate::config::recon_dir_from(xdg_cache_home, home, fallback)?.join("index"))
 }
 
 /// What [`start`] decided.
@@ -340,5 +363,6 @@ pub fn start() -> Result<Start> {
         filter_sets,
         demo: None,
         icons: crate::filetype::Icons::Off,
+        index_cache: None,
     })))
 }
