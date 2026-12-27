@@ -280,6 +280,8 @@ impl App<'_> {
             A::ViewReveal => self.reveal(),
             A::ViewRevealClose => self.close_reveal(),
             A::ViewDefinition => self.jump_to_definition(),
+            A::ViewJumpBack => self.jump_back(),
+            A::ViewJumpForward => self.jump_forward(),
             // Everything else in the view scope is the widget's own, carried
             // out by `FileView::perform` — the same shape as
             // `Explorer::perform` (#373).

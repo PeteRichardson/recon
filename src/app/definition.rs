@@ -38,6 +38,7 @@ impl App<'_> {
             return;
         };
         let target = rows[index];
+        self.record_jump();
         self.reveal_line(target);
         self.land_on(target);
         let column = self

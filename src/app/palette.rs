@@ -377,8 +377,14 @@ impl App<'_> {
             return Err(format!("cannot read {argument}: {err}"));
         }
         let before = self.explorer.dir().to_path_buf();
+        let left = self.here();
         if let Some(action) = self.explorer.go_to(&path) {
             self.perform_widget_action(action);
+        }
+        if let Some(left) = left
+            && self.view.filename() != left.path
+        {
+            self.jump_list.record(left);
         }
         if self.explorer.dir() != before {
             self.last_folder = Some(before);

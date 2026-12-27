@@ -18,6 +18,7 @@ mod finish;
 mod focus;
 mod follow;
 mod hbar;
+mod jump_list;
 mod launch;
 mod layout;
 mod loading;
@@ -366,6 +367,8 @@ pub struct App<'a> {
     view_stale: bool,
     /// The reveals of each file, for its next load (#609).
     kept_reveals: reveals::Kept,
+    /// The places that jumps left, for `Ctrl-o` and `Ctrl-p` (#738).
+    jump_list: jump_list::JumpList,
     /// The view pipeline: where the file view's contents come from (#455).
     loading: loading::Loading,
     /// The followed files, and the tail of the one on screen (#493).
@@ -558,6 +561,7 @@ impl App<'_> {
             stamp_check: None,
             view_stale: false,
             kept_reveals: reveals::Kept::default(),
+            jump_list: jump_list::JumpList::default(),
             loading: loading::Loading::new(
                 executor(),
                 std::sync::Arc::clone(&startup.table),

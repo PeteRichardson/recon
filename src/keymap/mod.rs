@@ -243,6 +243,10 @@ pub(crate) enum ActionId {
     /// `D`: go to the code item that the word under the cursor names, in
     /// the same file (#737).
     ViewDefinition,
+    /// `Ctrl-o`: back to the place that the last jump left (#738).
+    ViewJumpBack,
+    /// `Ctrl-p`: forward to the place that the last back step left (#738).
+    ViewJumpForward,
     ViewScrollDown,
     ViewScrollUp,
     ViewHalfPageDown,
@@ -446,6 +450,8 @@ impl ActionId {
             Self::ViewReveal => "view.reveal",
             Self::ViewRevealClose => "view.reveal.close",
             Self::ViewDefinition => "view.definition",
+            Self::ViewJumpBack => "view.jump.back",
+            Self::ViewJumpForward => "view.jump.forward",
             Self::ViewScrollDown => "view.scroll.down",
             Self::ViewScrollUp => "view.scroll.up",
             Self::ViewHalfPageDown => "view.halfpage.down",
@@ -648,6 +654,8 @@ pub(crate) const DEFAULT: &[(Scope, &str, ActionId)] = &[
     (Scope::View, ">", ActionId::ViewReveal),
     (Scope::View, "<", ActionId::ViewRevealClose),
     (Scope::View, "D", ActionId::ViewDefinition),
+    (Scope::View, "Ctrl-o", ActionId::ViewJumpBack),
+    (Scope::View, "Ctrl-p", ActionId::ViewJumpForward),
     (Scope::View, "Ctrl-e", ActionId::ViewScrollDown),
     (Scope::View, "Ctrl-y", ActionId::ViewScrollUp),
     (Scope::View, "Ctrl-d", ActionId::ViewHalfPageDown),

@@ -4,7 +4,7 @@
 use super::*;
 
 /// `body` as `file` in the focused view, with no filter on.
-fn app_over_source(name: &str, file: &str, body: &str) -> App<'static> {
+pub(super) fn app_over_source(name: &str, file: &str, body: &str) -> App<'static> {
     let path = fixture_dir(name).join(file);
     fs::write(&path, body).expect("write fixture");
     let mut app = App::new(&Startup::from(Config {
@@ -16,7 +16,7 @@ fn app_over_source(name: &str, file: &str, body: &str) -> App<'static> {
 }
 
 /// Put the cursor on visible row `row`, column `column`.
-fn cursor_to(app: &mut App, row: usize, column: usize) {
+pub(super) fn cursor_to(app: &mut App, row: usize, column: usize) {
     key(app, KeyCode::Char('g'));
     for _ in 0..row {
         key(app, KeyCode::Char('j'));
@@ -48,7 +48,7 @@ fn d_jumps_to_the_one_definition_of_the_name() {
     assert_eq!(status(&app), Some("definition 1/1"));
 }
 
-const MANY: &str = "\
+pub(super) const MANY: &str = "\
 // draw each shape
 struct Circle;
 struct Square;

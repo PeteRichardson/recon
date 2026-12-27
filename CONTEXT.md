@@ -351,6 +351,14 @@ visible line, the view scrolls with the new lines (*autoscroll*); a cursor
 above it pauses autoscroll, and `G` resumes it.
 _Avoid_: tail mode, watch, live mode
 
+**Jump list**:
+The places, each a file, a line and a column, that the cursor left for `D`
+or for an `:e` that opened another file, for the session. `Ctrl-o` goes back
+through them and `Ctrl-p` goes forward. Other jumps, such as `n` or `G`, add
+no place.
+_Avoid_: history (that is a prompt's *History*), back stack, navigation
+history, location list
+
 ### Views and hand-offs
 
 **View** (of a file):

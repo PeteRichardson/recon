@@ -457,6 +457,11 @@ pub const KEYMAP: &[Section] = &[
                 names: &["view.definition"],
             },
             Binding {
+                keys: &["Ctrl-o", "Ctrl-p"],
+                action: "Back / forward to where a jump left",
+                names: &["view.jump.back", "view.jump.forward"],
+            },
+            Binding {
                 keys: &["v", "V"],
                 action: "Select by character / by line; again to end",
                 names: &["global.visual.char", "global.visual.line"],

@@ -51,6 +51,9 @@ pub(super) enum Landing {
     /// The last visible line, at the bottom of the pane: a followed file
     /// read again while the cursor was at its end (#493).
     End,
+    /// A place in the jump list (#738): this source line and column, or
+    /// the nearest visible line.
+    At { source: usize, column: usize },
 }
 
 /// A request whose answer has not come.
@@ -210,6 +213,12 @@ impl Loading {
     pub(super) fn shows_command(&self) -> bool {
         self.shown
             .is_some_and(|shown| self.table.command(shown.view).is_some())
+    }
+
+    /// Whether the pane shows a file's content, in any view: a place in
+    /// it can go in the jump list (#738).
+    pub(super) fn shows_file(&self) -> bool {
+        self.shown.is_some()
     }
 
     /// Whether the pane shows a file's own text in the raw view: the one
@@ -395,6 +404,15 @@ impl App<'_> {
             Landing::End => {
                 self.refresh_view_here();
                 self.place_cursor_at_end();
+            }
+            Landing::At { source, column } => {
+                self.refresh_view_here();
+                // The nearest line: filters can hide the line, and the file
+                // can be shorter now.
+                if let Some(nearest) = self.document.nearest_visible(source) {
+                    self.land_on(nearest);
+                    self.view.set_cursor_col(column);
+                }
             }
         }
     }

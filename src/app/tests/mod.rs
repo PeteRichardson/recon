@@ -614,6 +614,7 @@ mod hbar;
 mod hex;
 mod hiding;
 mod index;
+mod jump_list;
 mod jumps;
 mod layout;
 mod logging;
