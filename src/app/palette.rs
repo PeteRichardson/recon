@@ -256,6 +256,7 @@ impl App<'_> {
             Run::Action(action) => self.run_action(action, command.argument, argument),
             Run::Write(replace) => self.write_lines(argument, replace),
             Run::CloseReveals => self.close_reveals(),
+            Run::Index => self.index_project(),
             Run::Alias => {
                 let (alias, chain) = (command.names[0].to_string(), command.help.to_string());
                 self.run_alias(&alias, &chain, argument)

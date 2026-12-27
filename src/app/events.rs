@@ -37,7 +37,8 @@ impl App<'_> {
             | self.poll_spool()
             | self.drain_request()
             | self.poll_finish()
-            | self.poll_write();
+            | self.poll_write()
+            | self.poll_index();
         let timeout = Duration::from_secs_f32(1.0 / 60.0);
         if event::poll(timeout)? {
             let event = event::read()?;

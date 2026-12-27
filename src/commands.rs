@@ -86,6 +86,9 @@ pub(crate) enum Run {
     /// `view.reveal.close.all`: close every reveal of the open file
     /// (#609). No key runs it, so it is not an action.
     CloseReveals,
+    /// `index`: scan the code items of the project of the open file into
+    /// the project index (#739).
+    Index,
 }
 
 impl Command {
@@ -103,7 +106,8 @@ impl Command {
             | Run::AddFilter(_)
             | Run::Alias
             | Run::Write(_)
-            | Run::CloseReveals => None,
+            | Run::CloseReveals
+            | Run::Index => None,
         }
     }
 
@@ -310,6 +314,12 @@ fn build() -> Vec<Command> {
             Argument::None,
             "Close every reveal of the open file",
             Run::CloseReveals,
+        ),
+        row(
+            &["index"],
+            Argument::None,
+            "Index the code items of the project of the open file",
+            Run::Index,
         ),
     ];
     for action in crate::keymap::every_action().filter(|a| is_command(*a)) {

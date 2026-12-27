@@ -241,6 +241,12 @@ jpeg-decoder = { version = "0.3", default-features = false }
 # wants widths from a fixed sample so a preview and a full read of the same
 # file agree on them.
 csv = "1.4.0"
+# The project index (#739): `:index` walks a project and reads every source
+# file in it. BurntSushi's walker from ripgrep, so the walk skips what the
+# project's `.gitignore` and `.ignore` files name and hidden files, as a
+# search of the project does. Hand-rolled on `walkdir`, the ignore rules
+# would be a second, worse copy of git's.
+ignore = "0.4.35"
 
 # Pattern generation in the filter editor (#319). One backend: an LLM server
 # the user names in the `[model]` table, spoken to over the network. No
@@ -266,6 +272,10 @@ llm-providers = ["dep:ureq", "dep:serde_json"]
 # crossterm, so this adds no crate.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", default-features = false, features = ["std", "stdio", "process"] }
+# The project index's workers run at a low priority (#739), so that the
+# file view gets the CPU first: QoS "utility" on macOS, nice 10 on Linux.
+# Already in the build through crossterm, so this adds no crate.
+libc = "0.2"
 
 # The build stamp (#337): `build.rs` writes the build time. Already a
 # dependency of recon, so this adds no crate.

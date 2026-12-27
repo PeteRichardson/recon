@@ -213,6 +213,8 @@ impl Widget for &mut App<'_> {
         // A `:w` read (#528) takes the place of the derived row: the user
         // works on while it runs, so a prompt or a report outranks it.
         let writing = self.writing_text();
+        // A project scan (#739) likewise, after a write.
+        let indexing = self.indexing_text();
         let (text, style) = match (self.prompt.as_ref(), self.status_message.as_ref()) {
             _ if finishing.is_some() => (
                 finishing.unwrap_or_default(),
@@ -220,6 +222,10 @@ impl Widget for &mut App<'_> {
             ),
             (None, None) if writing.is_some() => (
                 writing.unwrap_or_default(),
+                Style::default().fg(Color::Yellow),
+            ),
+            (None, None) if indexing.is_some() => (
+                indexing.unwrap_or_default(),
                 Style::default().fg(Color::Yellow),
             ),
             (Some(prompt), _) if prompt.error.is_some() => {

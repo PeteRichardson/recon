@@ -212,6 +212,13 @@ than one definition, and a name that the file only uses has none. `D` goes
 from the word under the cursor to one of its definitions.
 _Avoid_: declaration, symbol, target, tag
 
+**Project index**:
+The code items of each source file of one project, by name, that `:index`
+reads. A name in it leads to the code items of that name in all the files
+of the project. Each project root has its own, for the session. A file that
+changed after the scan is read again before a jump uses it.
+_Avoid_: tags, tag file, symbol table, workspace index
+
 **End line**:
 The last line of a code item's *extent*, usually the line with its closing
 brace. A code filter keeps the end line of each code item it

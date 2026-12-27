@@ -18,6 +18,7 @@ mod finish;
 mod focus;
 mod follow;
 mod hbar;
+mod indexing;
 mod jump_list;
 mod launch;
 mod layout;
@@ -81,6 +82,8 @@ pub struct App<'a> {
     finished: Option<emit::Exit>,
     /// The read of a whole file that `:w` over a preview started (#528).
     writing: Option<write::Writing>,
+    /// The project indexes `:index` made, and its scan while it runs (#739).
+    indexing: indexing::Indexing,
     /// Set from outside the loop when a SIGTERM arrives (#382). `main`
     /// installs it; `None` in a test that does not ask for one.
     terminate: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -480,6 +483,7 @@ impl App<'_> {
             state: AppState::Running,
             finishing: None,
             writing: None,
+            indexing: indexing::Indexing::default(),
             finished: None,
             terminate: None,
             status_reports: None,

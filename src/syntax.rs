@@ -316,22 +316,46 @@ fn style(style: SynStyle) -> Style {
 /// does define — `.txt` maps to it — and is reported as `None`, since running
 /// a parser that colours nothing is pure cost.
 fn detect(path: &Path, first_line: Option<&str>) -> Option<&'static SyntaxReference> {
-    let extension = path.extension().and_then(|ext| ext.to_str());
-    if extension.is_some_and(|ext| {
-        PLAIN_EXTENSIONS
-            .iter()
-            .any(|plain| plain.eq_ignore_ascii_case(ext))
-    }) {
+    if has_plain_extension(path) {
         return None;
     }
+    let by_first_line = || first_line.and_then(|line| syntaxes().find_syntax_by_first_line(line));
+    not_plain(by_name(path).or_else(by_first_line)?)
+}
+
+/// Whether a grammar claims the file at `path`, as far as its name tells
+/// (#739): `None` for a file with no extension and no grammar of its own
+/// name, which only its first line can decide. A project scan uses this
+/// to pass over the files no grammar claims without reading them.
+pub(crate) fn claims_by_path(path: &Path) -> Option<bool> {
+    if has_plain_extension(path) {
+        return Some(false);
+    }
+    match by_name(path) {
+        Some(syntax) => Some(not_plain(syntax).is_some()),
+        None => path.extension().is_some().then_some(false),
+    }
+}
+
+/// Whether `path` has one of the [`PLAIN_EXTENSIONS`].
+fn has_plain_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            PLAIN_EXTENSIONS
+                .iter()
+                .any(|plain| plain.eq_ignore_ascii_case(ext))
+        })
+}
+
+/// The grammar of `path`'s whole file name, else of its extension.
+fn by_name(path: &Path) -> Option<&'static SyntaxReference> {
     let set = syntaxes();
-    let by_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| set.find_syntax_by_extension(name));
-    let by_extension = || extension.and_then(|ext| set.find_syntax_by_extension(ext));
-    let by_first_line = || first_line.and_then(|line| set.find_syntax_by_first_line(line));
-    not_plain(by_name.or_else(by_extension).or_else(by_first_line)?)
+    let of = |text: Option<&std::ffi::OsStr>| {
+        text.and_then(|text| text.to_str())
+            .and_then(|text| set.find_syntax_by_extension(text))
+    };
+    of(path.file_name()).or_else(|| of(path.extension()))
 }
 
 /// `syntax`, unless it is plain text, which colours nothing and is not
