@@ -83,10 +83,7 @@ pub fn project_root(path: &Path) -> PathBuf {
 
     let mut dir = start;
     loop {
-        if PROJECT_MARKERS
-            .iter()
-            .any(|marker| dir.join(marker).exists())
-        {
+        if is_project_root(dir) {
             return dir.to_path_buf();
         }
         match dir.parent() {
@@ -95,6 +92,15 @@ pub fn project_root(path: &Path) -> PathBuf {
             None => return start.to_path_buf(),
         }
     }
+}
+
+/// Whether the folder `dir` itself holds a project marker: the folders
+/// above it do not count (#741).
+#[must_use]
+pub fn is_project_root(dir: &Path) -> bool {
+    PROJECT_MARKERS
+        .iter()
+        .any(|marker| dir.join(marker).exists())
 }
 
 /// Why a command template could not be turned into argv.

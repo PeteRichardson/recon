@@ -351,6 +351,9 @@ pub(crate) struct Scan {
     started: Instant,
     /// Whether the scan started from an index of the whole project.
     complete: bool,
+    /// Whether the walk found more files than the scan's limit, and so
+    /// stopped the scan (#741).
+    too_large: Arc<AtomicBool>,
     taken: Taken,
     source: Source,
 }
@@ -427,7 +430,8 @@ impl Scan {
     /// Start a scan of the project at `root`: one thread walks it, and
     /// `workers` threads read the files the walk finds. A scan `from` the
     /// index of an earlier scan reads only the files that are new or
-    /// changed since.
+    /// changed since. A walk that finds more files than `limit` stops the
+    /// scan: see [`too_large`](Self::too_large).
     ///
     /// # Errors
     /// The reason when no thread could start.
@@ -435,12 +439,14 @@ impl Scan {
         root: PathBuf,
         from: Option<Index>,
         workers: usize,
+        limit: Option<usize>,
     ) -> Result<Self, String> {
         let complete = from.is_some();
         let taken = Taken::new(from.unwrap_or_default());
         let known = Arc::new(taken.index.known());
         let listed = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
+        let too_large = Arc::new(AtomicBool::new(false));
         let (paths, queue) = mpsc::channel();
         let queue = Arc::new(Mutex::new(queue));
         let (send, results) = mpsc::channel();
@@ -461,16 +467,22 @@ impl Scan {
             return Err("index: no thread could start".to_string());
         }
         {
-            let (root, listed, cancel) = (root.clone(), Arc::clone(&listed), Arc::clone(&cancel));
+            let (root, listed, cancel, too_large) = (
+                root.clone(),
+                Arc::clone(&listed),
+                Arc::clone(&cancel),
+                Arc::clone(&too_large),
+            );
             std::thread::Builder::new()
                 .name("recon-index-walk".into())
-                .spawn(move || list(&root, &paths, &listed, &cancel))
+                .spawn(move || list(&root, &paths, &listed, &cancel, limit, &too_large))
                 .map_err(|err| format!("index: {err}"))?;
         }
         Ok(Self {
             root,
             started: Instant::now(),
             complete,
+            too_large,
             taken,
             source: Source::Threads {
                 listed,
@@ -481,17 +493,23 @@ impl Scan {
     }
 
     /// A scan that reads one file for each [`poll`](Self::poll), in the
-    /// caller's thread, in the order of their paths.
+    /// caller's thread, in the order of their paths. With more files than
+    /// `limit` it reads none.
     #[cfg(test)]
-    pub(crate) fn here(root: PathBuf, from: Option<Index>) -> Self {
+    pub(crate) fn here(root: PathBuf, from: Option<Index>, limit: Option<usize>) -> Self {
         let mut files: Vec<PathBuf> = walk(&root).collect();
         files.sort();
+        let too_large = limit.is_some_and(|limit| files.len() > limit);
+        if too_large {
+            files.clear();
+        }
         let complete = from.is_some();
         let taken = Taken::new(from.unwrap_or_default());
         Self {
             root,
             started: Instant::now(),
             complete,
+            too_large: Arc::new(AtomicBool::new(too_large)),
             source: Source::Here {
                 listed: files.len(),
                 files: files.into_iter(),
@@ -521,6 +539,12 @@ impl Scan {
     /// only what it found so far.
     pub(crate) fn complete(&self) -> bool {
         self.complete
+    }
+
+    /// Whether the walk found more files than the scan's limit: then the
+    /// scan stopped, and what it read is not the index of the project.
+    pub(crate) fn too_large(&self) -> bool {
+        self.too_large.load(Ordering::Acquire)
     }
 
     /// The index of the scan.
@@ -584,10 +608,25 @@ pub(crate) struct Scanned {
 }
 
 /// The walk thread: send each file to read to the workers, and count it.
-/// Its end closes the queue, so the workers stop when it is empty.
-fn list(root: &Path, paths: &Sender<PathBuf>, listed: &AtomicUsize, cancel: &AtomicBool) {
+/// Its end closes the queue, so the workers stop when it is empty. A file
+/// over `limit` marks the scan too large and stops the workers at once.
+fn list(
+    root: &Path,
+    paths: &Sender<PathBuf>,
+    listed: &AtomicUsize,
+    cancel: &AtomicBool,
+    limit: Option<usize>,
+    too_large: &AtomicBool,
+) {
     lower_priority();
-    for path in walk(root) {
+    for (found, path) in walk(root).enumerate() {
+        if limit.is_some_and(|limit| found == limit) {
+            // Release, and Acquire in the workers: a poll that sees the
+            // last worker gone sees the mark too.
+            too_large.store(true, Ordering::Release);
+            cancel.store(true, Ordering::Release);
+            return;
+        }
         if cancel.load(Ordering::Relaxed) || paths.send(path).is_err() {
             return;
         }
@@ -608,7 +647,7 @@ fn work(
         let Some(path) = queue.lock().ok().and_then(|queue| queue.recv().ok()) else {
             return;
         };
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Acquire) {
             return;
         }
         let look = look(&path, known);

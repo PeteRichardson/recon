@@ -155,7 +155,9 @@ fn main() -> Result<ExitCode> {
             .with_links(links)
             .with_image_picker(image_picker(term_program, lc_terminal))
             .with_model(recon::generate::system(config.model.as_ref()))
-            .with_terminate(terminate);
+            .with_terminate(terminate)
+            // After the links: a `--files-from` list starts no index.
+            .with_auto_index(config);
         // On the screen, as the frames are: stdout is for `--emit` (#638).
         if let Some(reporting) = config.terminal_status().terminal(term_program, lc_terminal) {
             log::debug!("program status: on, {reporting:?}");

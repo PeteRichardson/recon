@@ -8,10 +8,15 @@
 
 use super::App;
 use super::filter_editor::grouped;
+use crate::config::Config;
 use crate::editor;
 use crate::project_index::{Cache, Entry, Index, Scan};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// The most source files a project can have for its scan to start on its
+/// own (#741). A larger project waits for `:index`.
+const AUTO_LIMIT: usize = 20_000;
 
 /// The project indexes of the session, and the scan that runs.
 #[derive(Default)]
@@ -24,6 +29,11 @@ pub(super) struct Indexing {
     pub(super) cache: Option<Cache>,
     /// The progress the status row shows, to draw again only when it moves.
     shown: (usize, usize),
+    /// The scan that runs started on its own (#741): it shows no result.
+    quiet: bool,
+    /// The most source files for a scan that starts on its own. A test can
+    /// make it small.
+    pub(super) limit: usize,
     /// Scan on threads under test too.
     #[cfg(test)]
     pub(super) on_threads: bool,
@@ -38,19 +48,25 @@ impl Indexing {
                 dir,
                 build: crate::config::LONG_VERSION,
             }),
+            limit: AUTO_LIMIT,
             ..Self::default()
         }
     }
 
-    /// A scan of the project at `root`, `from` its index if it has one: on
-    /// threads, or under test in the caller's thread, one file for each
-    /// poll.
-    fn scan(&self, root: PathBuf, from: Option<Index>) -> Result<Scan, String> {
+    /// A scan of the project at `root`, `from` its index if it has one,
+    /// that stops over `limit` files: on threads, or under test in the
+    /// caller's thread, one file for each poll.
+    fn scan(
+        &self,
+        root: PathBuf,
+        from: Option<Index>,
+        limit: Option<usize>,
+    ) -> Result<Scan, String> {
         #[cfg(test)]
         if !self.on_threads {
-            return Ok(Scan::here(root, from));
+            return Ok(Scan::here(root, from, limit));
         }
-        Scan::start(root, from, crate::views::pool::workers())
+        Scan::start(root, from, crate::views::pool::workers(), limit)
     }
 }
 
@@ -68,13 +84,42 @@ fn counted(n: usize, noun: &str) -> String {
 }
 
 impl App<'_> {
+    /// Start the project index on its own (#741): recon that starts on the
+    /// root folder of a project scans it as `:index` does, with no result
+    /// on the status row.
+    #[must_use]
+    pub fn with_auto_index(mut self, config: &Config) -> Self {
+        if let Some(root) = self.auto_index_root(config)
+            && self.start_scan(root, Some(self.indexing.limit)).is_ok()
+        {
+            self.indexing.quiet = true;
+        }
+        self
+    }
+
+    /// The folder recon started on, when its project index starts on its
+    /// own: `[index] auto` is on, and the folder is a folder, not a file
+    /// or the folder of links of a `--files-from` list, that itself holds
+    /// a project marker, and not the home folder, which holds much more
+    /// than one project.
+    fn auto_index_root(&self, config: &Config) -> Option<PathBuf> {
+        if !config.index_auto() || self.links.is_some() {
+            return None;
+        }
+        let folder = crate::path::lexical_absolute(Path::new(config.path_or_current_dir()));
+        let home = self.home.as_deref().map(Path::new);
+        (folder.is_dir() && editor::is_project_root(&folder) && home != Some(folder.as_path()))
+            .then_some(folder)
+    }
+
     /// `index`: scan the project of the file in the view, or of the
     /// explorer's folder when the view shows no file.
     pub(super) fn index_project(&mut self) -> Result<(), String> {
         let root = self.index_root();
         if let Some(scan) = &self.indexing.running {
             if scan.root() == root {
-                // The status row shows its progress.
+                // The user asked for this scan: it shows its result too.
+                self.indexing.quiet = false;
                 return Ok(());
             }
             return Err(format!(
@@ -82,14 +127,24 @@ impl App<'_> {
                 crate::path::file_label(scan.root())
             ));
         }
+        self.start_scan(root, None)
+    }
+
+    /// Scan the project at `root`, from its index in the session or on
+    /// disk if it has one. The scan stops over `limit` files.
+    fn start_scan(&mut self, root: PathBuf, limit: Option<usize>) -> Result<(), String> {
         let from = self
             .indexing
             .done
             .remove(&root)
             .or_else(|| self.indexing.cache.as_ref()?.load(&root));
-        let scan = self.indexing.scan(root, from)?;
+        // An index from an earlier scan holds the whole project, and the
+        // scan reads only what changed: the size of the project is no cost.
+        let limit = limit.filter(|_| from.is_none());
+        let scan = self.indexing.scan(root, from, limit)?;
         self.indexing.shown = scan.progress();
         self.indexing.running = Some(scan);
+        self.indexing.quiet = false;
         Ok(())
     }
 
@@ -141,6 +196,11 @@ impl App<'_> {
             return moved;
         }
         let scan = self.indexing.running.take().expect("checked above");
+        if scan.too_large() {
+            // What it read is a part of the project: keep none of it.
+            self.report("project is large: use :index to scan it", false);
+            return true;
+        }
         let scanned = scan.finish();
         let text = format!(
             "index: {} ({} read), {}, {:.1} s",
@@ -158,7 +218,9 @@ impl App<'_> {
             );
         }
         self.indexing.done.insert(scanned.root, scanned.index);
-        self.report(&text, false);
+        if !self.indexing.quiet {
+            self.report(&text, false);
+        }
         true
     }
 
