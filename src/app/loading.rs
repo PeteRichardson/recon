@@ -54,6 +54,9 @@ pub(super) enum Landing {
     /// A place in the jump list (#738): this source line and column, or
     /// the nearest visible line.
     At { source: usize, column: usize },
+    /// A definition that `D` goes to (#740): as `At`, but in hide mode a
+    /// line that the filters hide shows first.
+    Reveal { source: usize, column: usize },
 }
 
 /// A request whose answer has not come.
@@ -405,8 +408,11 @@ impl App<'_> {
                 self.refresh_view_here();
                 self.place_cursor_at_end();
             }
-            Landing::At { source, column } => {
+            Landing::At { source, column } | Landing::Reveal { source, column } => {
                 self.refresh_view_here();
+                if matches!(landing, Landing::Reveal { .. }) {
+                    self.reveal_line(source);
+                }
                 // The nearest line: filters can hide the line, and the file
                 // can be shorter now.
                 if let Some(nearest) = self.document.nearest_visible(source) {

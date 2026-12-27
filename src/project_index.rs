@@ -142,21 +142,27 @@ fn read(path: &Path) -> Option<Record> {
     if stamp.1 > crate::views::read::MAX_PREVIEW_BYTES {
         return None;
     }
-    let mut file = File::open(path).ok()?;
-    let (sniff, mut bytes) = document::sniff(&mut file).ok()?;
-    let lines = match sniff {
-        Sniff::Text => {
-            file.read_to_end(&mut bytes).ok()?;
-            Lines::from_bytes(bytes)
-        }
-        Sniff::Utf16(endian) => document::read_utf16_lines(bytes, &mut file, endian).ok()?,
-        Sniff::Binary => return None,
-    };
+    let lines = read_lines(path)?;
     let items = syntax::code_items(path, &lines)?;
     Some(Record {
         stamp,
         names: items.names,
     })
+}
+
+/// The lines of the text file at `path`, as the view reads them: `None`
+/// for a binary file or one that cannot be read.
+pub(crate) fn read_lines(path: &Path) -> Option<Lines> {
+    let mut file = File::open(path).ok()?;
+    let (sniff, mut bytes) = document::sniff(&mut file).ok()?;
+    match sniff {
+        Sniff::Text => {
+            file.read_to_end(&mut bytes).ok()?;
+            Some(Lines::from_bytes(bytes))
+        }
+        Sniff::Utf16(endian) => document::read_utf16_lines(bytes, &mut file, endian).ok(),
+        Sniff::Binary => None,
+    }
 }
 
 /// The files of the project at `root` that a grammar may claim, as the

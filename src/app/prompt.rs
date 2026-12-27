@@ -75,6 +75,9 @@ pub(super) enum PromptKind {
     Also {
         index: usize,
     },
+    /// `D` with many definitions of the word (#740): the line filters the
+    /// picker's list, and Enter goes to the chosen definition.
+    Definition,
 }
 
 /// Where the user was when `/` opened (glossary: *origin*), in whichever
@@ -203,6 +206,8 @@ pub(super) struct SearchPrompt {
     /// What Tab is choosing among in the command palette (#520), from the
     /// first Tab until the next edit.
     pub(super) completion: Option<super::palette::Completion>,
+    /// The definitions a `Definition` prompt picks from.
+    pub(super) definitions: Option<super::definition::Picker>,
 }
 
 impl SearchPrompt {
@@ -232,6 +237,7 @@ impl SearchPrompt {
             PromptKind::SaveSet => "save as: ",
             PromptKind::Command => ":",
             PromptKind::Also { .. } => "require & ",
+            PromptKind::Definition => "definition: ",
         }
     }
 
@@ -423,6 +429,9 @@ impl App<'_> {
         let pressed = crate::keymap::normalise(key);
         if let Some(action) = self.resolve_key(crate::keymap::Scope::Prompt, pressed) {
             use crate::keymap::ActionId as A;
+            if self.definition_key(action) {
+                return;
+            }
             match action {
                 A::PromptCancel => self.cancel_prompt(),
                 A::PromptCommit => {
@@ -521,7 +530,7 @@ impl App<'_> {
                     }
                     let outcome = match kind {
                         PromptKind::Search => self.run_search(&pattern).map_err(Into::into),
-                        PromptKind::SaveSet | PromptKind::Command => {
+                        PromptKind::SaveSet | PromptKind::Command | PromptKind::Definition => {
                             unreachable!("handled above")
                         }
                         PromptKind::Filter => self.add_filter(&pattern),

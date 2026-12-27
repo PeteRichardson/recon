@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// A project in a fresh fixture folder: a `.git` folder marks its root,
 /// and `src/` holds two Rust files with three code items between them.
 /// The root is absolute, as the paths in the index are.
-fn project(name: &str) -> PathBuf {
+pub(super) fn project(name: &str) -> PathBuf {
     let root = std::path::absolute(fixture_dir(name)).expect("absolute root");
     fs::create_dir(root.join(".git")).expect("create .git");
     fs::create_dir(root.join("src")).expect("create src");
@@ -27,7 +27,7 @@ fn project(name: &str) -> PathBuf {
 }
 
 /// An app with `file` in the view.
-fn app_over(file: &Path) -> App<'static> {
+pub(super) fn app_over(file: &Path) -> App<'static> {
     App::new(&Startup::from(Config {
         path: Some(file.display().to_string()),
         ..Config::default()
@@ -36,7 +36,7 @@ fn app_over(file: &Path) -> App<'static> {
 
 /// Poll the scan `:index` started until it reports its result. A scan on
 /// threads can have nothing new at a poll: then wait a little.
-fn finish_index(app: &mut App) -> String {
+pub(super) fn finish_index(app: &mut App) -> String {
     let start = std::time::Instant::now();
     loop {
         let moved = app.poll_index();
@@ -94,7 +94,7 @@ fn the_index_finds_a_definition_in_another_file() {
 }
 
 /// Write `body` to `root/relative`, and make the folders it needs.
-fn put(root: &Path, relative: &str, body: &str) {
+pub(super) fn put(root: &Path, relative: &str, body: &str) {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().expect("a parent")).expect("create folders");
     fs::write(path, body).expect("write file");

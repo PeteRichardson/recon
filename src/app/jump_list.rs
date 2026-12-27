@@ -5,7 +5,7 @@ use super::App;
 use super::loading::Landing;
 use crate::path::file_label;
 use crate::views::Extent;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The most places the list keeps. A jump past it drops the oldest place.
 const LIMIT: usize = 100;
@@ -131,21 +131,26 @@ impl App<'_> {
         }
     }
 
-    /// Put the cursor on `place`. A place in another file opens that
-    /// file, and the explorer goes to its folder and selects it, so that
-    /// the explorer and the view show the same file.
+    /// Put the cursor on `place`.
     fn go_to_place(&mut self, place: &Place) {
         let landing = Landing::At {
             source: place.source,
             column: place.column,
         };
-        if place.path == self.view.filename() {
+        self.land_in(&place.path, landing);
+    }
+
+    /// Land in the file at `path`. Another file opens, and the explorer
+    /// goes to its folder and selects it, so that the explorer and the
+    /// view show the same file.
+    pub(super) fn land_in(&mut self, path: &Path, landing: Landing) {
+        if path == self.view.filename() {
             self.land(landing);
             return;
         }
-        // The explorer asks for the file to load; the step loads it here,
+        // The explorer asks for the file to load; the jump loads it here,
         // to land on the place and not at the top.
-        let _ = self.explorer.go_to(&place.path);
-        self.open_view(&place.path, Extent::Full, landing);
+        let _ = self.explorer.go_to(path);
+        self.open_view(path, Extent::Full, landing);
     }
 }

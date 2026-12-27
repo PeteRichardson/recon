@@ -104,7 +104,8 @@ fn d_above_every_definition_goes_to_the_first() {
     assert_eq!(status(&app), Some("definition 1/2"));
 }
 
-/// A name that the file uses but does not define: the cursor stays.
+/// A name that the file uses but does not define: the cursor stays, and
+/// with no project index the message says how to look in the project.
 #[test]
 fn d_on_a_name_with_no_definition_says_so() {
     let body = "fn main() {\n    imported();\n}\n";
@@ -115,10 +116,13 @@ fn d_on_a_name_with_no_definition_says_so() {
     key(&mut app, KeyCode::Char('D'));
 
     assert_eq!((cursor_source(&app), app.view.cursor_col()), (1, 6));
-    assert_eq!(status(&app), Some("no definition of imported in this file"));
+    assert_eq!(
+        status(&app),
+        Some("no definition of imported in this file (use :index to look in the project)")
+    );
 }
 
-/// A log has no grammar, so no name in it has a definition to find.
+/// A log has no grammar, so no name in it has a definition in the file.
 #[test]
 fn d_in_a_file_with_no_code_items_says_so() {
     let mut app = app_over_source("definition_log", "app.log", "start worker\nworker done\n");
@@ -128,7 +132,10 @@ fn d_in_a_file_with_no_code_items_says_so() {
     key(&mut app, KeyCode::Char('D'));
 
     assert_eq!(cursor_source(&app), 1);
-    assert_eq!(status(&app), Some("no code items in this file"));
+    assert_eq!(
+        status(&app),
+        Some("no definition of worker in this file (use :index to look in the project)")
+    );
 }
 
 /// In hide mode, `D` reveals the line of a definition that the filters

@@ -1,5 +1,6 @@
 //! Drawing `App`: the panes, the status row, and the panels over them.
 
+mod definitions;
 mod filter_editor;
 mod palette;
 pub(super) mod status;
@@ -192,6 +193,7 @@ impl Widget for &mut App<'_> {
         }
         self.render_warnings(area, buf);
         self.render_palette(area, buf);
+        self.render_definitions(area, buf);
 
         // An open prompt takes the rest of the row; nothing but the badge
         // competes with it. The badge stays because the mode it reports is

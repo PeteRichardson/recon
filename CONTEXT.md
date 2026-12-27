@@ -207,16 +207,21 @@ extent.
 _Avoid_: span, scope (that is the grammar's word), body
 
 **Definition** (of a name):
-A code item whose name is that name, in the same file. A name can have more
-than one definition, and a name that the file only uses has none. `D` goes
-from the word under the cursor to one of its definitions.
+A code item whose name is that name: in the same file, or with a *project
+index* in any file of the project. A name can have more than one definition,
+and a name that the project only uses has none. `D` goes from the word under
+the cursor to one of its definitions; when some are in other files and there
+is more than one, the user picks one from a list, those of the same file
+first.
 _Avoid_: declaration, symbol, target, tag
 
 **Project index**:
 The code items of each source file of one project, by name, that `:index`
 reads. A name in it leads to the code items of that name in all the files
 of the project. Each project root has its own, for the session. A file that
-changed after the scan is read again before a jump uses it.
+changed after the scan is read again before a jump uses it. While the first
+scan runs, `D` uses what it found so far and says that the index is not
+complete.
 _Avoid_: tags, tag file, symbol table, workspace index
 
 **End line**:

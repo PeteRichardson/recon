@@ -38,7 +38,6 @@ impl Indexing {
 }
 
 /// The definitions of a name in the project index, for a jump (#740).
-#[cfg_attr(not(test), expect(dead_code, reason = "#740 jumps with it"))]
 pub(super) struct Definitions {
     pub(super) entries: Vec<Entry>,
     /// Whether the index is complete: `false` while the first scan of the
@@ -74,7 +73,7 @@ impl App<'_> {
 
     /// The project root of the file in the view, else of the explorer's
     /// folder.
-    fn index_root(&self) -> PathBuf {
+    pub(super) fn index_root(&self) -> PathBuf {
         let file = self.view.filename();
         if file.as_os_str().is_empty() || self.view.showing_directory() {
             editor::project_root(self.explorer.dir())
@@ -123,7 +122,6 @@ impl App<'_> {
     /// in the view. The complete index serves while a second scan of the
     /// project runs; without one, what the first scan found so far.
     /// `None` when the project has no index and no scan.
-    #[cfg_attr(not(test), expect(dead_code, reason = "#740 jumps with it"))]
     pub(super) fn project_definitions(&mut self, name: &str) -> Option<Definitions> {
         let root = self.index_root();
         if let Some(index) = self.indexing.done.get_mut(&root) {

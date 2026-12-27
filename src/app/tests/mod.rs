@@ -601,6 +601,7 @@ fn message<'a>(app: &'a App<'_>) -> Option<&'a str> {
 mod ampersand;
 mod chains;
 mod definition;
+mod definition_project;
 mod demo;
 mod emit_on_quit;
 mod explorer_search;

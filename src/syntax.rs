@@ -706,6 +706,25 @@ impl Kind {
             Self::Section => "sections",
         }
     }
+
+    /// The noun for one code item of this kind, as the definition picker
+    /// shows it (#740).
+    #[must_use]
+    pub fn singular(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Class => "class",
+            Self::Struct => "struct",
+            Self::Enum => "enum",
+            Self::Type => "type",
+            Self::Trait => "trait",
+            Self::Module => "module",
+            Self::Impl => "impl",
+            Self::Constant => "constant",
+            Self::Macro => "macro",
+            Self::Section => "section",
+        }
+    }
 }
 
 impl fmt::Display for Kind {

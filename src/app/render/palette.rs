@@ -111,7 +111,7 @@ impl App<'_> {
 }
 
 /// One row per match up to `MAX_ROWS` and half of `height`, and one to say
-/// nothing matches.
-fn list_height(matches: usize, height: u16) -> usize {
+/// nothing matches. The definition picker's list too (#740).
+pub(super) fn list_height(matches: usize, height: u16) -> usize {
     matches.clamp(1, MAX_ROWS).min(usize::from(height / 2))
 }
