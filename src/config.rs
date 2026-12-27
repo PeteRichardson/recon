@@ -480,6 +480,11 @@ pub struct Config {
     #[arg(skip)]
     pub batch_fail_fast: Option<bool>,
 
+    /// `[index] auto` (#741): see [`Config::index_auto`]. `None` is unset.
+    /// File-only.
+    #[arg(skip)]
+    pub index_auto: Option<bool>,
+
     /// `[spool] dir` (#573): where a command view's output goes when it is
     /// too large to keep in memory. `None` is unset: the system's temporary
     /// directory. File-only.
@@ -924,6 +929,8 @@ pub struct FileConfig {
     pub batch: Option<BatchConfig>,
     /// `[spool]`. Same again.
     pub spool: Option<SpoolConfig>,
+    /// `[index]`. Same again.
+    pub index: Option<IndexConfig>,
     /// `[keymap]`. Same again. Handed to `Keymap::new` rather than
     /// merged key by key here: a rebind either names a real action and a
     /// parseable key, or the whole file is refused — there is no per-key
@@ -1015,6 +1022,14 @@ pub struct StdinConfig {
 pub struct BatchConfig {
     /// See [`Config::fail_fast`].
     pub fail_fast: Option<bool>,
+}
+
+/// The `[index]` table: the project index (#741).
+#[derive(Deserialize, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IndexConfig {
+    /// See [`Config::index_auto`].
+    pub auto: Option<bool>,
 }
 
 /// The `[spool]` table: where a command view's large output goes (#573).
@@ -1716,6 +1731,13 @@ impl Config {
         !self.no_fail_fast && (self.fail_fast || self.batch_fail_fast.unwrap_or(false))
     }
 
+    /// Whether the TUI starts the project index on its own when it starts
+    /// on a project root (#741): `[index] auto`, else yes.
+    #[must_use]
+    pub fn index_auto(&self) -> bool {
+        self.index_auto.unwrap_or(true)
+    }
+
     /// Whether the TUI deletes the file `-` was copied into when it quits:
     /// `[stdin] delete_temp_file`, else no (#517).
     #[must_use]
@@ -2242,6 +2264,7 @@ impl Config {
             stdin,
             batch,
             spool,
+            index,
             keymap,
             warnings,
             filetype,
@@ -2339,6 +2362,10 @@ impl Config {
 
         if let Some(SpoolConfig { dir: Some(dir) }) = spool {
             self.spool_dir.get_or_insert_with(|| dir.clone());
+        }
+
+        if let Some(IndexConfig { auto: Some(auto) }) = index {
+            self.index_auto.get_or_insert(*auto);
         }
 
         // Not folded: `[keymap]` is an overlay for `keymap::config::build`,
@@ -4572,6 +4599,19 @@ mod tests {
         let mut config = Config::default();
         config.apply(&file);
         assert!(config.delete_stdin_temp_file());
+    }
+
+    /// #741: `[index] auto = false` reaches the resolved config, and with
+    /// no `[index]` recon starts the project index on its own.
+    #[test]
+    fn index_auto_reaches_the_resolved_config() {
+        assert!(Config::default().index_auto());
+
+        let path = fixture("index-auto.toml", "[index]\nauto = false\n");
+        let file = load_from(&path).expect("a valid [index]");
+        let mut config = Config::default();
+        config.apply(&file);
+        assert!(!config.index_auto());
     }
 
     /// #651: `-x`/`--fail-fast` stops a batch run at its first failed
