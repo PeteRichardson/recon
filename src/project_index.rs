@@ -31,34 +31,105 @@ pub(crate) struct Entry {
     pub(crate) kind: Kind,
 }
 
-/// The code items of one file, and the stamp the file had when they were
-/// read.
+/// What the scan of one file found: the stamp the file had when it was
+/// read, and its named code items.
 struct Record {
     stamp: Stamp,
     names: Vec<Name>,
 }
 
 /// The code items of a project, by name.
+///
+/// Each file and each name has a number, so that the index keeps the path
+/// of a file and the text of a name one time only (#752). The items of a
+/// file give their name by its number, and the holders of a name give
+/// their files by number.
 #[derive(Default)]
 pub(crate) struct Index {
-    /// Each file that has a named code item.
-    records: HashMap<Arc<Path>, Record>,
-    /// Each name, and the files that hold a code item of it: each file
-    /// once.
-    by_name: HashMap<String, Vec<Arc<Path>>>,
+    /// Each file that has a named code item, by its number. A file that
+    /// has none after a change, or that is gone, keeps its number with no
+    /// items.
+    files: Vec<IndexedFile>,
+    /// The number of each name.
+    numbers: HashMap<Box<str>, u32>,
+    /// The files that hold a code item of each name, by the number of the
+    /// name.
+    holders: Vec<Holders>,
     /// The files a grammar claimed, with code items or not.
-    files: usize,
+    claimed: usize,
+}
+
+/// One file of the index, and the stamp it had when the index read it.
+struct IndexedFile {
+    path: PathBuf,
+    stamp: Stamp,
+    items: Box<[Item]>,
+}
+
+/// One named code item of a file.
+struct Item {
+    /// The line that starts the code item. A file that the index reads is
+    /// 10 MiB or less, so its rows fit in a `u32`.
+    row: u32,
+    kind: Kind,
+    /// The number of the item's name.
+    name: u32,
+}
+
+/// The files that hold a code item of one name, each file one time. Most
+/// names are in one file only, and one file needs no list.
+#[derive(Default)]
+enum Holders {
+    #[default]
+    None,
+    One(u32),
+    /// Two files or more.
+    Many(Vec<u32>),
+}
+
+impl Holders {
+    fn files(&self) -> &[u32] {
+        match self {
+            Self::None => &[],
+            Self::One(file) => std::slice::from_ref(file),
+            Self::Many(files) => files,
+        }
+    }
+
+    /// Add `file`. The index adds all the items of one file together, so
+    /// a second item of the same name finds its file last.
+    fn add(&mut self, file: u32) {
+        match self {
+            Self::None => *self = Self::One(file),
+            Self::One(first) if *first != file => *self = Self::Many(vec![*first, file]),
+            Self::Many(files) if files.last() != Some(&file) => files.push(file),
+            _ => {}
+        }
+    }
+
+    fn remove(&mut self, file: u32) {
+        match self {
+            Self::One(only) if *only == file => *self = Self::None,
+            Self::Many(files) => {
+                files.retain(|&other| other != file);
+                if let [only] = files[..] {
+                    *self = Self::One(only);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Index {
     /// How many files a grammar claimed.
     pub(crate) fn files(&self) -> usize {
-        self.files
+        self.claimed
     }
 
     /// How many named code items the index holds.
     pub(crate) fn items(&self) -> usize {
-        self.records.values().map(|record| record.names.len()).sum()
+        self.files.iter().map(|file| file.items.len()).sum()
     }
 
     /// Every code item named `name`, by path and then by row.
@@ -66,22 +137,23 @@ impl Index {
     /// Each file that holds one is checked first: a file whose stamp
     /// changed is read again, and a file that is gone leaves the index.
     pub(crate) fn lookup(&mut self, name: &str) -> Vec<Entry> {
-        for path in self.by_name.get(name).cloned().unwrap_or_default() {
-            self.refresh(&path);
+        let Some(&number) = self.numbers.get(name) else {
+            return Vec::new();
+        };
+        for file in self.holders[number as usize].files().to_vec() {
+            self.refresh(file);
         }
-        let mut entries: Vec<Entry> = self
-            .by_name
-            .get(name)
-            .into_iter()
-            .flatten()
-            .flat_map(|path| {
-                self.records[path]
-                    .names
+        let mut entries: Vec<Entry> = self.holders[number as usize]
+            .files()
+            .iter()
+            .flat_map(|&file| {
+                let file = &self.files[file as usize];
+                file.items
                     .iter()
-                    .filter(|item| item.text == name)
+                    .filter(|item| item.name == number)
                     .map(|item| Entry {
-                        path: path.to_path_buf(),
-                        row: item.row,
+                        path: file.path.clone(),
+                        row: item.row as usize,
                         kind: item.kind,
                     })
             })
@@ -91,46 +163,68 @@ impl Index {
     }
 
     /// Add what the scan of one file found.
-    fn add(&mut self, path: &Path, record: Option<Record>) {
-        if let Some(record) = record {
-            self.files += 1;
-            self.insert(Arc::from(path), record);
-        }
-    }
-
-    fn insert(&mut self, path: Arc<Path>, record: Record) {
+    fn add(&mut self, path: PathBuf, record: Option<Record>) {
+        let Some(record) = record else {
+            return;
+        };
+        self.claimed += 1;
         if record.names.is_empty() {
             return;
         }
-        for item in &record.names {
-            let paths = self.by_name.entry(item.text.clone()).or_default();
-            // This file's own paths are pushed one after another, so a
-            // second code item of the same name finds its file last.
-            if paths.last() != Some(&path) {
-                paths.push(Arc::clone(&path));
-            }
-        }
-        self.records.insert(path, record);
+        let file = u32::try_from(self.files.len()).expect("fewer than 2^32 files");
+        self.files.push(IndexedFile {
+            path,
+            stamp: record.stamp,
+            items: Box::default(),
+        });
+        self.fill(file, record.names);
     }
 
-    /// Read `path` again if its stamp changed since the scan read it.
-    fn refresh(&mut self, path: &Arc<Path>) {
-        let now = stamp(path).ok();
-        if now.is_some_and(|now| now == self.records[path].stamp) {
+    /// Give `file` the code items of `names`, and add the file to the
+    /// holders of each name.
+    fn fill(&mut self, file: u32, names: Vec<Name>) {
+        let items = names
+            .into_iter()
+            .map(|name| {
+                let number = self.number(name.text);
+                self.holders[number as usize].add(file);
+                Item {
+                    row: u32::try_from(name.row).expect("a row of a file of 10 MiB or less"),
+                    kind: name.kind,
+                    name: number,
+                }
+            })
+            .collect();
+        self.files[file as usize].items = items;
+    }
+
+    /// The number of the name `text`. A new name gets the next number.
+    fn number(&mut self, text: String) -> u32 {
+        if let Some(&number) = self.numbers.get(text.as_str()) {
+            return number;
+        }
+        let number = u32::try_from(self.holders.len()).expect("fewer than 2^32 names");
+        self.numbers.insert(text.into_boxed_str(), number);
+        self.holders.push(Holders::None);
+        number
+    }
+
+    /// Read `file` again if its stamp changed since the index read it.
+    fn refresh(&mut self, file: u32) {
+        let indexed = &mut self.files[file as usize];
+        let now = stamp(&indexed.path).ok();
+        if now.is_some_and(|now| now == indexed.stamp) {
             return;
         }
-        let record = self.records.remove(path).expect("a path by_name holds");
-        for item in &record.names {
-            if let Some(paths) = self.by_name.get_mut(&item.text) {
-                paths.retain(|other| other != path);
-                if paths.is_empty() {
-                    self.by_name.remove(&item.text);
-                }
-            }
+        for item in std::mem::take(&mut indexed.items) {
+            self.holders[item.name as usize].remove(file);
         }
-        match now.and_then(|_| read(path)) {
-            Some(record) => self.insert(Arc::clone(path), record),
-            None => self.files -= 1,
+        match now.and_then(|_| read(&self.files[file as usize].path)) {
+            Some(record) => {
+                self.files[file as usize].stamp = record.stamp;
+                self.fill(file, record.names);
+            }
+            None => self.claimed -= 1,
         }
     }
 }
@@ -306,7 +400,7 @@ impl Scan {
             Source::Here { files, .. } => {
                 if let Some(path) = files.next() {
                     let record = read(&path);
-                    self.index.add(&path, record);
+                    self.index.add(path, record);
                     self.scanned += 1;
                 }
                 files.len() == 0
@@ -314,7 +408,7 @@ impl Scan {
             Source::Threads { results, .. } => loop {
                 match results.try_recv() {
                     Ok((path, record)) => {
-                        self.index.add(&path, record);
+                        self.index.add(path, record);
                         self.scanned += 1;
                     }
                     Err(TryRecvError::Empty) => return false,

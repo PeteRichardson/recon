@@ -368,6 +368,38 @@ fn a_lookup_reads_a_changed_file_again() {
     assert_eq!(found.entries, []);
 }
 
+/// A name that left every file of the index comes back when a changed
+/// file defines it again. A lookup reads again only the files that hold
+/// the name it looks up: here the lookup of `main` reads `src/main.rs`.
+#[test]
+fn a_name_that_left_every_file_comes_back() {
+    let root = project("project_index_back");
+    let mut app = app_over(&root.join("src/main.rs"));
+    run(&mut app, "index");
+    finish_index(&mut app);
+
+    put(&root, "src/lib.rs", "pub fn helper() {}\n");
+    let shape = app.project_definitions("Shape").expect("an index");
+    assert_eq!(shape.entries, [], "Shape left lib.rs");
+
+    put(
+        &root,
+        "src/main.rs",
+        "fn main() {\n    helper();\n}\n\nstruct Shape;\n",
+    );
+    app.project_definitions("main").expect("an index");
+
+    let shape = app.project_definitions("Shape").expect("an index");
+    assert_eq!(
+        shape.entries,
+        [Entry {
+            path: root.join("src/main.rs"),
+            row: 4,
+            kind: Kind::Struct,
+        }]
+    );
+}
+
 /// With no index and no scan, a lookup has nothing. During the first
 /// scan it has what the scan found so far, and says the index is not
 /// complete. The test scan reads the files in the order of their paths.
