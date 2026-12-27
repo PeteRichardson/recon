@@ -54,8 +54,8 @@ pub(super) fn finish_index(app: &mut App) -> String {
 }
 
 /// `:index` scans every source file of the project that holds the file in
-/// the view, and says how many files and code items it found and how long
-/// that took.
+/// the view, and says how many files it found, how many of them it read,
+/// how many code items they hold and how long that took.
 #[test]
 fn index_reports_the_files_and_code_items_of_the_project() {
     let root = project("project_index_report");
@@ -66,7 +66,7 @@ fn index_reports_the_files_and_code_items_of_the_project() {
     assert!(app.prompt.is_none(), "the palette is still open");
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 2 files, 3 code items, ") && report.ends_with(" s"),
+        report.starts_with("index: 2 files (2 read), 3 code items, ") && report.ends_with(" s"),
         "{report}"
     );
 }
@@ -119,7 +119,7 @@ fn the_scan_skips_ignored_and_hidden_files() {
 
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 2 files, 3 code items, "),
+        report.starts_with("index: 2 files (2 read), 3 code items, "),
         "{report}"
     );
     for name in [
@@ -163,7 +163,7 @@ fn the_scan_reads_only_source_files() {
     assert_eq!(status_line(&mut app), "index 1/5 files");
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 3 files, 4 code items, "),
+        report.starts_with("index: 3 files (5 read), 4 code items, "),
         "{report}"
     );
     for name in ["in_notes", "in_png", "in_log", "in_binary", "in_big"] {
@@ -195,7 +195,7 @@ fn the_status_row_shows_the_progress_of_the_scan() {
     app.poll_index();
 
     assert!(
-        status_line(&mut app).starts_with("index: 2 files, 3 code items, "),
+        status_line(&mut app).starts_with("index: 2 files (2 read), 3 code items, "),
         "{}",
         status_line(&mut app)
     );
@@ -216,7 +216,7 @@ fn index_during_its_scan_goes_on_with_the_scan() {
     assert_eq!(status_line(&mut app), "index 1/2 files");
     app.poll_index();
     assert!(
-        status_line(&mut app).starts_with("index: 2 files, "),
+        status_line(&mut app).starts_with("index: 2 files (2 read), "),
         "{}",
         status_line(&mut app)
     );
@@ -244,10 +244,12 @@ fn index_of_another_project_waits_for_the_scan() {
     );
 }
 
-/// `:index` after a scan scans the project again. Until the new scan is
-/// done, the complete index of the first scan serves; then the new one.
+/// `:index` after a scan scans the project again, and reads only the
+/// files that are new or changed since. The index serves, complete, during
+/// the scan, and takes in each file the scan reads. The test scan reads
+/// the files in the order of their paths: `src/extra.rs` first.
 #[test]
-fn index_again_keeps_the_old_index_until_the_new_scan_ends() {
+fn index_again_reads_only_new_and_changed_files() {
     let root = project("project_index_again_after");
     let mut app = app_over(&root.join("src/main.rs"));
     run(&mut app, "index");
@@ -255,21 +257,22 @@ fn index_again_keeps_the_old_index_until_the_new_scan_ends() {
     put(&root, "src/extra.rs", "fn added() {}\n");
 
     run(&mut app, "index");
-    app.poll_index();
-
-    assert_eq!(status_line(&mut app), "index 1/3 files");
     let old = app.project_definitions("helper").expect("an index");
     assert!(old.complete);
     assert_eq!(old.entries.len(), 1);
     let added = app.project_definitions("added").expect("an index");
-    assert_eq!(added.entries, [], "the old index has no added");
+    assert_eq!(added.entries, [], "the scan did not read extra.rs yet");
+    app.poll_index();
+
+    assert_eq!(status_line(&mut app), "index 1/3 files");
+    let added = app.project_definitions("added").expect("an index");
+    assert!(added.complete);
+    assert_eq!(added.entries.len(), 1);
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 3 files, 4 code items, "),
+        report.starts_with("index: 3 files (1 read), 4 code items, "),
         "{report}"
     );
-    let added = app.project_definitions("added").expect("an index");
-    assert_eq!(added.entries.len(), 1);
 }
 
 /// Each project has its own index for the session: a lookup uses the
@@ -316,7 +319,7 @@ fn with_no_file_open_index_scans_the_project_of_the_folder() {
 
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 3 files, 4 code items, "),
+        report.starts_with("index: 3 files (3 read), 4 code items, "),
         "{report}"
     );
 }
@@ -334,7 +337,7 @@ fn index_of_one_file_says_one_file() {
     assert_eq!(status_line(&mut app), "index 0/1 file");
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 1 file, 1 code item, "),
+        report.starts_with("index: 1 file (1 read), 1 code item, "),
         "{report}"
     );
 }
@@ -434,7 +437,7 @@ fn the_scan_on_threads_finds_the_same() {
 
     let report = finish_index(&mut app);
     assert!(
-        report.starts_with("index: 2 files, 3 code items, "),
+        report.starts_with("index: 2 files (2 read), 3 code items, "),
         "{report}"
     );
     let found = app.project_definitions("helper").expect("an index");

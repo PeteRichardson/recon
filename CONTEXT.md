@@ -218,8 +218,10 @@ _Avoid_: declaration, symbol, target, tag
 **Project index**:
 The code items of each source file of one project, by name, that `:index`
 reads. A name in it leads to the code items of that name in all the files
-of the project. Each project root has its own, for the session. A file that
-changed after the scan is read again before a jump uses it. While the first
+of the project. Each project root has its own. It stays on disk after the
+session, so that the next scan reads only the files that are new or changed
+since the last one. A file that changed after the scan is read again before
+a jump uses it. While the first
 scan runs, `D` uses what it found so far and says that the index is not
 complete.
 _Avoid_: tags, tag file, symbol table, workspace index
