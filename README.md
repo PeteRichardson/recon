@@ -99,7 +99,7 @@ motions throughout.
   sets of filters, defined once and loaded at startup; `S` in the filter pane
   saves the ones you typed as a new set. A set's profiles turn on a chosen
   few of its filters in one step. See [Saved filter sets](#saved-filter-sets).
-- **Choose which sets are listed** — `L` opens the set picker: every known
+- **Choose which sets are listed** — `P` opens the set picker: every known
   set on one screen, searchable by name or description, to list or unlist
   without quitting. See [The set picker](#the-set-picker).
 - **Build a pattern against the file** — `f I` opens the filter editor, which
@@ -1412,16 +1412,16 @@ number of references (see [Pattern references](#pattern-references)).
 | Key(s) | Action | Name(s) |
 | --- | --- | --- |
 | `j` / `k`, `Down` / `Up` | Move the selection | `sets.down` / `sets.up` |
-| `space` | List or unlist the selected set | `sets.toggle` |
+| `Enter`, `space` | List or unlist the selected set | `sets.toggle` |
 | `/` | Search the names and the descriptions | `sets.search` |
 | `n` / `N` | Next / previous row the search matches, wrapping | `sets.hit.next` / `sets.hit.prev` |
-| `Enter` | Apply every change and close | `sets.apply` |
+| `P` | Apply every change and close | `sets.apply` |
 | `Esc` | Discard every change and close | `sets.cancel` |
 
-Changes are staged: nothing moves until `Enter`. Then a set you unlisted loses
-its row and is disabled, so the view, the highlights and the counts change at
-once, and its patterns leave the explorer's file matching. A set you listed
-again comes back as its file describes it — disabled, every filter off — in
+Changes are staged: nothing moves until `P`, the key that opened the picker.
+Then a set you unlisted loses its row and is disabled, so the view, the
+highlights and the counts change at once, and its patterns leave the
+explorer's file matching. A set you listed again comes back as its file describes it — disabled, every filter off — in
 its `priority` position; the flags it had before you unlisted it are not
 kept, and `autoload` is a startup value and does not apply. A list or an
 unlist starts the explorer's file matching again from the beginning, and ends
@@ -1434,8 +1434,8 @@ is a regex, as in every other `/`, and it matches the name or the description.
 As in the explorer, the search moves the selection as you type — to the first
 matching row at or after the row where `/` opened — and colours the matching
 rows; it hides no row. Esc in the prompt goes back to that row, and Enter
-keeps the row the search reached. The picker keeps its own history for `Up`
-and `Down`.
+keeps the row the search reached; the next `Enter` toggles that row. The
+picker keeps its own history for `Up` and `Down`.
 
 #### The filter editor
 

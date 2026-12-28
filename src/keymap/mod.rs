@@ -735,7 +735,9 @@ pub(crate) const DEFAULT: &[(Scope, &str, ActionId)] = &[
     (Scope::Sets, "j", ActionId::SetsDown),
     (Scope::Sets, "Down", ActionId::SetsDown),
     (Scope::Sets, "space", ActionId::SetsToggle),
-    (Scope::Sets, "Enter", ActionId::SetsApply),
+    (Scope::Sets, "Enter", ActionId::SetsToggle),
+    // The key that opens the picker (`global.sets`) closes it too (#289).
+    (Scope::Sets, "P", ActionId::SetsApply),
     (Scope::Sets, "Esc", ActionId::SetsCancel),
     (Scope::Sets, "/", ActionId::SetsSearch),
     (Scope::Sets, "n", ActionId::SetsHitNext),

@@ -586,7 +586,7 @@ pub const KEYMAP: &[Section] = &[
                 names: &["sets.up", "sets.down"],
             },
             Binding {
-                keys: &["space"],
+                keys: &["Enter", "space"],
                 action: "List or unlist the set",
                 names: &["sets.toggle"],
             },
@@ -601,8 +601,8 @@ pub const KEYMAP: &[Section] = &[
                 names: &["sets.hit.next", "sets.hit.prev"],
             },
             Binding {
-                keys: &["Enter"],
-                action: "Apply the changes",
+                keys: &["P"],
+                action: "Apply the changes and close",
                 names: &["sets.apply"],
             },
             Binding {

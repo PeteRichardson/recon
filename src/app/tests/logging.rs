@@ -147,7 +147,7 @@ fn listing_and_unlisting_a_set_are_logged() {
     let mut app = app_with_three_sets("log_unlist");
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     assert_eq!(
         logged(log::Level::Debug, "filters: unlist set \"a\"").len(),
         1,
