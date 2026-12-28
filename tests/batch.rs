@@ -172,6 +172,49 @@ fn no_neighbors_leaves_out_the_neighbor_lines() {
     }
 }
 
+/// `--emit lines -n --set code:functions` over two Rust functions, with
+/// `flags` after, in a fixture `name`.
+fn function_lines(name: &str, flags: &[&str]) -> Output {
+    let dir = fixture(name);
+    let home = dir.join("config");
+    fs::create_dir_all(&home).expect("create config dir");
+    let demo = dir.join("demo.rs");
+    fs::write(
+        &demo,
+        "fn one() {\n    let a = 1;\n    let b = 2;\n}\n\nfn two() -> i32 {\n    3\n}\n",
+    )
+    .expect("write");
+    let mut args = vec!["--set", "code:functions", "--emit", "lines", "-n"];
+    args.extend_from_slice(flags);
+    args.push(demo.to_str().expect("utf-8 path"));
+    recon(&home, &args, b"")
+}
+
+/// #610: a code filter writes the end line of each function it matches, as
+/// the view shows it.
+#[test]
+fn lines_include_the_end_lines_of_a_code_filter() {
+    let out = function_lines("lines_end_lines", &[]);
+    assert_eq!(
+        text(&out.stdout),
+        "1\tfn one() {\n4\t}\n6\tfn two() -> i32 {\n8\t}\n",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// #760: `--no-neighbors` leaves the end lines out with the neighbor lines.
+#[test]
+fn no_neighbors_leaves_out_the_end_lines_of_a_code_filter() {
+    let out = function_lines("lines_no_end_lines", &["--no-neighbors"]);
+    assert_eq!(
+        text(&out.stdout),
+        "1\tfn one() {\n6\tfn two() -> i32 {\n",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// #511: batch mode always hides, so `--emit lines` without `--hide` prints
 /// only the matches — and `--hide`, still accepted, changes nothing.
 #[test]

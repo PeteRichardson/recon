@@ -234,7 +234,8 @@ The last line of a code item's *extent*, usually the line with its closing
 brace. A code filter keeps the end line of each code item it
 matches, so that hide mode shows the structure of the code. An end line
 is not interesting: `n` and `N` step over it, and it shows in the
-default foreground, as a *neighbor line* does. In Python the end line is
+default foreground, as a *neighbor line* does, and `--no-neighbors` leaves
+it out of `--emit lines` with the neighbor lines. In Python the end line is
 only the last line indented under the code item, which does not read as
 an end, so a code filter does not keep it.
 _Avoid_: closing line, footer

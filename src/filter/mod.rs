@@ -768,6 +768,9 @@ pub struct ActiveFilters {
     over_limit: HashMap<FilterId, usize>,
     /// Whether neighbor lines render dim, not bright (ADR 0016).
     dim_neighbors: bool,
+    /// Whether a code filter keeps the end lines of its code items (#610).
+    /// Only `clear_neighbors` turns it off (#760).
+    keep_end_lines: bool,
 }
 
 /// One pass of verdicts over many lines, from [`ActiveFilters::pass`].
@@ -872,6 +875,7 @@ impl ActiveFilters {
             step_limit: DEFAULT_STEP_LIMIT,
             over_limit: HashMap::new(),
             dim_neighbors: false,
+            keep_end_lines: true,
         }
     }
 
@@ -1017,9 +1021,12 @@ impl ActiveFilters {
 
     /// The kinds whose code items keep their end line in hide mode
     /// (#610): those an effective include filter matches by kind. A regex
-    /// filter keeps no end line.
+    /// filter keeps no end line, and none is kept after `clear_neighbors`.
     #[must_use]
     pub(crate) fn end_line_kinds(&self) -> KindSet {
+        if !self.keep_end_lines {
+            return KindSet::EMPTY;
+        }
         let kinds: Vec<Kind> = self
             .filters
             .iter()
@@ -1703,6 +1710,7 @@ impl ActiveFilters {
             step_limit: self.step_limit,
             over_limit: self.over_limit.clone(),
             dim_neighbors: self.dim_neighbors,
+            keep_end_lines: self.keep_end_lines,
         }
     }
 
@@ -1787,13 +1795,15 @@ impl ActiveFilters {
         }
     }
 
-    /// Give every filter a count of `0 0`, for output that has no neighbor
-    /// lines. Only a copy of the filters is meant to take this: the set file
-    /// keeps the counts.
+    /// Give every filter a count of `0 0`, and keep no end lines, for
+    /// output that has no neighbor lines: an end line is kept as a neighbor
+    /// line is, so `--no-neighbors` leaves out both (#760). Only a copy of
+    /// the filters is meant to take this: the set file keeps the counts.
     pub(crate) fn clear_neighbors(&mut self) {
         for filter in &mut self.filters {
             filter.neighbor = Neighbor::default();
         }
+        self.keep_end_lines = false;
     }
 
     /// Tell the set which background it is drawn on (#231). Only the dim
