@@ -20,7 +20,7 @@ fn indexed(root: &Path, file: &str) -> App<'static> {
 }
 
 /// The cursor's source line and column.
-fn place(app: &App) -> (usize, usize) {
+pub(super) fn place(app: &App) -> (usize, usize) {
     (cursor_source(app), app.view.cursor_col())
 }
 
@@ -45,25 +45,6 @@ fn d_opens_the_one_definition_in_another_file() {
     ctrl(&mut app, KeyCode::Char('o'));
     assert_eq!(shown(&app), "main.rs");
     assert_eq!(place(&app), (1, 4), "back to the use");
-}
-
-/// With no index, a name that the file does not define gets a hint: an
-/// index finds the definitions in the other files.
-#[test]
-fn with_no_index_d_says_how_to_look_in_the_project() {
-    let root = project("definition_project_no_index");
-    let mut app = app_over(&root.join("src/main.rs"));
-    key(&mut app, KeyCode::Char('t'));
-    cursor_to(&mut app, 1, 4);
-
-    key(&mut app, KeyCode::Char('D'));
-
-    assert_eq!(shown(&app), "main.rs");
-    assert_eq!(place(&app), (1, 4));
-    assert_eq!(
-        status(&app),
-        Some("no definition of helper in this file (use :index to look in the project)")
-    );
 }
 
 /// A project where `helper` has a definition in six files: the file that

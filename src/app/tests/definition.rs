@@ -3,12 +3,15 @@
 
 use super::*;
 
-/// `body` as `file` in the focused view, with no filter on.
+/// `body` as `file` in the focused view, with no filter on, and with
+/// `[index] auto` off: the fixture folder is in the recon repo, so a `D`
+/// that finds nothing in the file would scan the whole repo (#742).
 pub(super) fn app_over_source(name: &str, file: &str, body: &str) -> App<'static> {
     let path = fixture_dir(name).join(file);
     fs::write(&path, body).expect("write fixture");
     let mut app = App::new(&Startup::from(Config {
         path: Some(path.display().to_string()),
+        index_auto: Some(false),
         ..Config::default()
     }));
     key(&mut app, KeyCode::Char('t'));
@@ -105,7 +108,8 @@ fn d_above_every_definition_goes_to_the_first() {
 }
 
 /// A name that the file uses but does not define: the cursor stays, and
-/// with no project index the message says how to look in the project.
+/// with no project index and no scan the message says how to look in the
+/// project.
 #[test]
 fn d_on_a_name_with_no_definition_says_so() {
     let body = "fn main() {\n    imported();\n}\n";

@@ -10,6 +10,7 @@ use super::App;
 use super::filter_editor::grouped;
 use crate::config::Config;
 use crate::editor;
+use crate::keymap::ActionId;
 use crate::project_index::{Cache, Entry, Index, Scan};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,20 @@ use std::path::{Path, PathBuf};
 /// The most source files a project can have for its scan to start on its
 /// own (#741). A larger project waits for `:index`.
 const AUTO_LIMIT: usize = 20_000;
+
+/// What the status row says when the scan that runs ends.
+#[derive(Default)]
+enum Ending {
+    /// The result: the files, the code items and the time. `:index` asked
+    /// for the scan.
+    #[default]
+    Result,
+    /// Nothing: the scan started on its own (#741).
+    Nothing,
+    /// Whether the index has this name: a `D` that found no definition of
+    /// it in the file started the scan (#742).
+    Name(String),
+}
 
 /// The project indexes of the session, and the scan that runs.
 #[derive(Default)]
@@ -29,8 +44,11 @@ pub(super) struct Indexing {
     pub(super) cache: Option<Cache>,
     /// The progress the status row shows, to draw again only when it moves.
     shown: (usize, usize),
-    /// The scan that runs started on its own (#741): it shows no result.
-    quiet: bool,
+    /// What the end of the scan that runs reports.
+    ending: Ending,
+    /// Whether a scan can start with no command (#741, #742): `[index]
+    /// auto`.
+    auto: bool,
     /// The most source files for a scan that starts on its own. A test can
     /// make it small.
     pub(super) limit: usize,
@@ -40,15 +58,16 @@ pub(super) struct Indexing {
 }
 
 impl Indexing {
-    /// No index yet, and the folder that keeps the index of each project
-    /// between sessions.
-    pub(super) fn new(cache: Option<PathBuf>) -> Self {
+    /// No index yet, the folder that keeps the index of each project
+    /// between sessions, and whether a scan can start with no command.
+    pub(super) fn new(cache: Option<PathBuf>, auto: bool) -> Self {
         Self {
             cache: cache.map(|dir| Cache {
                 dir,
                 build: crate::config::LONG_VERSION,
             }),
             limit: AUTO_LIMIT,
+            auto,
             ..Self::default()
         }
     }
@@ -89,27 +108,51 @@ impl App<'_> {
     /// on the status row.
     #[must_use]
     pub fn with_auto_index(mut self, config: &Config) -> Self {
-        if let Some(root) = self.auto_index_root(config)
-            && self.start_scan(root, Some(self.indexing.limit)).is_ok()
-        {
-            self.indexing.quiet = true;
-        }
+        let folder = crate::path::lexical_absolute(Path::new(config.path_or_current_dir()));
+        self.scan_alone(folder, Ending::Nothing);
         self
     }
 
-    /// The folder recon started on, when its project index starts on its
-    /// own: `[index] auto` is on, and the folder is a folder, not a file
-    /// or the folder of links of a `--files-from` list, that itself holds
-    /// a project marker, and not the home folder, which holds much more
-    /// than one project.
-    fn auto_index_root(&self, config: &Config) -> Option<PathBuf> {
-        if !config.index_auto() || self.links.is_some() {
-            return None;
+    /// `D` found no definition of `name` in the file (#742): start the scan
+    /// of the project of the file, if it can start with no command. Its
+    /// end says whether the index has the name. `false` when it did not
+    /// start.
+    pub(super) fn index_on_miss(&mut self, name: &str) -> bool {
+        // One scan runs at a time: a scan of another project goes on.
+        if self.indexing.running.is_some() {
+            return false;
         }
-        let folder = crate::path::lexical_absolute(Path::new(config.path_or_current_dir()));
+        let root = self.index_root();
+        self.scan_alone(root, Ending::Name(name.to_string()))
+    }
+
+    /// `D` found no definition of `name` in the index of the scan that a
+    /// miss started, which is not complete yet: the end of the scan
+    /// answers for this name, in place of the name before.
+    pub(super) fn miss_during_scan(&mut self, name: &str) {
+        if let Ending::Name(wanted) = &mut self.indexing.ending {
+            *wanted = name.to_string();
+        }
+    }
+
+    /// Start the scan of the project at `root` with no command, to end
+    /// with `ending`: when `[index] auto` is on, and `root` is a folder,
+    /// not the folder of links of a `--files-from` list, that itself holds
+    /// a project marker, and not the home folder, which holds much more
+    /// than one project. The scan stops over the limit. `false` when it
+    /// did not start.
+    fn scan_alone(&mut self, root: PathBuf, ending: Ending) -> bool {
         let home = self.home.as_deref().map(Path::new);
-        (folder.is_dir() && editor::is_project_root(&folder) && home != Some(folder.as_path()))
-            .then_some(folder)
+        let alone = self.indexing.auto
+            && self.links.is_none()
+            && root.is_dir()
+            && editor::is_project_root(&root)
+            && home != Some(root.as_path());
+        if !alone || self.start_scan(root, Some(self.indexing.limit)).is_err() {
+            return false;
+        }
+        self.indexing.ending = ending;
+        true
     }
 
     /// `index`: scan the project of the file in the view, or of the
@@ -119,7 +162,7 @@ impl App<'_> {
         if let Some(scan) = &self.indexing.running {
             if scan.root() == root {
                 // The user asked for this scan: it shows its result too.
-                self.indexing.quiet = false;
+                self.indexing.ending = Ending::Result;
                 return Ok(());
             }
             return Err(format!(
@@ -144,7 +187,7 @@ impl App<'_> {
         let scan = self.indexing.scan(root, from, limit)?;
         self.indexing.shown = scan.progress();
         self.indexing.running = Some(scan);
-        self.indexing.quiet = false;
+        self.indexing.ending = Ending::Result;
         Ok(())
     }
 
@@ -217,8 +260,20 @@ impl App<'_> {
                 scanned.root.display()
             );
         }
-        self.indexing.done.insert(scanned.root, scanned.index);
-        if !self.indexing.quiet {
+        let mut index = scanned.index;
+        let text = match std::mem::take(&mut self.indexing.ending) {
+            Ending::Result => Some(text),
+            Ending::Nothing => None,
+            Ending::Name(name) if index.lookup(&name).is_empty() => {
+                Some(format!("no definition of {name} in the project"))
+            }
+            Ending::Name(name) => Some(match self.keymap.label_for(ActionId::ViewDefinition) {
+                Some(key) => format!("{name} found in the project index: press {key} again"),
+                None => format!("{name} found in the project index"),
+            }),
+        };
+        self.indexing.done.insert(scanned.root, index);
+        if let Some(text) = text {
             self.report(&text, false);
         }
         true

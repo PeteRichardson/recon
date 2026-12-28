@@ -617,6 +617,7 @@ mod hex;
 mod hiding;
 mod index;
 mod index_cache;
+mod index_on_miss;
 mod jump_list;
 mod jumps;
 mod layout;

@@ -1732,7 +1732,8 @@ impl Config {
     }
 
     /// Whether the TUI starts the project index on its own when it starts
-    /// on a project root (#741): `[index] auto`, else yes.
+    /// on a project root (#741), and when `D` finds no definition in the
+    /// file (#742): `[index] auto`, else yes.
     #[must_use]
     pub fn index_auto(&self) -> bool {
         self.index_auto.unwrap_or(true)

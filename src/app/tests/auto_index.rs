@@ -48,7 +48,7 @@ fn started_on(path: &Path) -> App<'static> {
 }
 
 /// A project of 4 source files: more than a limit of 3.
-fn large_project(name: &str) -> PathBuf {
+pub(super) fn large_project(name: &str) -> PathBuf {
     let root = project(name);
     put(&root, "src/a.rs", "pub fn a() {}\n");
     put(&root, "src/b.rs", "pub fn b() {}\n");
@@ -57,7 +57,7 @@ fn large_project(name: &str) -> PathBuf {
 
 /// Poll the scan that runs until it is done. A scan on threads can have
 /// nothing new at a poll: then wait a little.
-fn finish_scan(app: &mut App) {
+pub(super) fn finish_scan(app: &mut App) {
     let start = Instant::now();
     while app.indexing_text().is_some() {
         if !app.poll_index() {
