@@ -380,8 +380,9 @@ Options:
           With `--emit lines`: keep the neighbor lines around each match, as
           hide mode shows them. On unless `--no-neighbors`
       --no-neighbors
-          With `--emit lines`: leave out the neighbor lines around each match.
-          The opposite of `--neighbors`, and wins over it
+          With `--emit lines`: leave out the neighbor lines around each match,
+          and the end lines of a code filter. The opposite of `--neighbors`, and
+          wins over it
       --raw
           Ignore the views: read the raw lines of each file
       --view <NAME>
@@ -2977,8 +2978,9 @@ appears in a line number, and the text after it is byte-for-byte the file's.
 batch mode and on `q` alike, and on stdin and under `--follow` too. A
 neighbor line that comes before a match is written when the match comes.
 `--no-neighbors` writes the matches without them, as `grep` without `-A`
-and `-B` does. `Ctrl-n` changes only how the view draws them, not what
-`--emit` writes.
+and `-B` does, and without the end lines of a
+[code filter](#code-filters). `Ctrl-n` changes only how the view draws
+them, not what `--emit` writes.
 
 The shell function the `cwd` output exists for:
 

@@ -583,8 +583,9 @@ pub struct Config {
     #[arg(long)]
     pub neighbors: bool,
 
-    /// With `--emit lines`: leave out the neighbor lines around each match.
-    /// The opposite of `--neighbors`, and wins over it.
+    /// With `--emit lines`: leave out the neighbor lines around each match,
+    /// and the end lines of a code filter. The opposite of `--neighbors`, and
+    /// wins over it.
     #[arg(long = "no-neighbors")]
     pub no_neighbors: bool,
 

@@ -1234,6 +1234,44 @@ mod tests {
         assert_eq!(warnings_of(&warnings), "");
     }
 
+    /// What `--follow -n --set code:functions` writes for a Rust file that
+    /// gets a second function while it is followed, with `no_neighbors`
+    /// as `--no-neighbors` sets it.
+    fn follow_functions(name: &str, no_neighbors: bool) -> Vec<String> {
+        let inputs = one_file(name, b"fn one() {\n    1;\n}\n");
+        let path = inputs.files[0].clone();
+        let mut filters = functions_only(ActiveFilters::new());
+        if no_neighbors {
+            filters.clear_neighbors();
+        }
+        let (mut out, mut warnings) = (Vec::new(), Vec::new());
+        let mut step = 0;
+        let exit = follow_lines(&inputs, &filters, true, &mut out, &mut warnings, || {
+            step += 1;
+            if step == 1 {
+                append(&path, b"fn two() {\n    2;\n}\n");
+            }
+            step < 2
+        })
+        .expect("one file");
+        assert_eq!(warnings_of(&warnings), "");
+        emitted(exit, &out).0
+    }
+
+    /// #760: `--follow` keeps the end lines of a code filter, and
+    /// `--no-neighbors` leaves them out, in the lines that come later too.
+    #[test]
+    fn follow_with_no_neighbors_leaves_out_the_end_lines() {
+        assert_eq!(
+            follow_functions("batch_follow_end_lines.rs", false),
+            ["1\tfn one() {", "3\t}", "4\tfn two() {", "6\t}"]
+        );
+        assert_eq!(
+            follow_functions("batch_follow_no_end_lines.rs", true),
+            ["1\tfn one() {", "4\tfn two() {"]
+        );
+    }
+
     #[test]
     fn follow_reads_a_truncated_file_again_from_the_start() {
         let inputs = one_file("batch_follow_truncated.log", b"hit one\n");
