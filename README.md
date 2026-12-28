@@ -1764,7 +1764,10 @@ One set is built in: `code`, with eleven filters — `functions`,
 code item of that kind: one of syntect's code items (its "definitions"). `traits` covers traits, interfaces and protocols;
 `modules` covers modules, namespaces and packages; `impls` covers Rust `impl`
 blocks and Swift extensions; `sections` is the headings of a Markdown or
-AsciiDoc file, an outline from the same mechanism for free. They are not regexes over the text: the same syntect grammar pass that
+AsciiDoc file, an outline from the same mechanism for free. A Markdown
+heading needs a space or a tab after its 1 to 6 `#` characters, as in
+CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
+heading. The filters are not regexes over the text: the same syntect grammar pass that
 colours the file says which lines begin a function, so `fn` in a comment or a
 string does not count, a closure binding does not count, and a Swift `func`
 counts even though bat's Swift grammar names nothing the way the others do.

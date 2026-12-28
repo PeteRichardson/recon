@@ -781,6 +781,10 @@ impl KindSet {
     fn insert(&mut self, kind: Kind) {
         self.0 |= Self::bit(kind);
     }
+
+    fn remove(&mut self, kind: Kind) {
+        self.0 &= !Self::bit(kind);
+    }
 }
 
 /// What [`code_items`] finds in a file: the kinds each line starts, the
@@ -999,9 +1003,12 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     // the stack before it: innermost last.
     let mut open: Vec<(usize, usize)> = Vec::new();
     let mut extents = Vec::new();
+    let scope = syntax.scope.build_string();
     // Python's blocks are its indentation (#612): what each line says
     // about them, and no scope-depth extents.
-    let indented = syntax.scope.build_string() == "source.python";
+    let indented = scope == "source.python";
+    // Markdown and MultiMarkdown.
+    let markdown = scope.starts_with("text.html.markdown");
     let mut layout = Vec::with_capacity(if indented { lines.len() } else { 0 });
 
     for (row, line) in lines.iter().enumerate() {
@@ -1034,6 +1041,17 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
             last = *pos;
         }
         note(&stack, last, line.len());
+        // The grammar makes a heading of `#520 …` too, as the first
+        // Markdown did, but `CommonMark` does not (#756). A Setext heading
+        // has no `#` to judge, so it stays.
+        if markdown
+            && notes.named.contains(Kind::Section)
+            && line.trim_start().starts_with('#')
+            && !opens_atx_heading(&line)
+        {
+            notes.named.remove(Kind::Section);
+            notes.names.retain(|&(kind, _, _)| kind != Kind::Section);
+        }
         named[row] = notes.named;
         keyworded[row] = notes.keyworded;
         names.extend(notes.names.into_iter().map(|(kind, mut text, by_keyword)| {
@@ -1093,6 +1111,17 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         keeps_end_lines: !indented,
         names,
     })
+}
+
+/// Whether `line` opens an ATX heading as `CommonMark` reads it: up to 3
+/// spaces, then 1 to 6 `#` characters, then a space, a tab or the end of
+/// the line (#756).
+fn opens_atx_heading(line: &str) -> bool {
+    let text = line.trim_start_matches(' ');
+    let hashes = text.len() - text.trim_start_matches('#').len();
+    line.len() - text.len() <= 3
+        && (1..=6).contains(&hashes)
+        && matches!(text.as_bytes().get(hashes), None | Some(b' ' | b'\t'))
 }
 
 /// What one line of an indented language says about the blocks around it.
@@ -1391,6 +1420,14 @@ func topLevel() {}
         );
     }
 
+    /// A Markdown line that is not a heading in `CommonMark` gives no name,
+    /// so the project index does not offer it as a definition (#756).
+    #[test]
+    fn a_false_markdown_heading_has_no_name() {
+        let text = "#520 adds the command palette\n# Real\n";
+        assert_eq!(names_of("a.md", text), named(&[(1, Kind::Section, "Real")]));
+    }
+
     /// A keyword with no identifier after it on its line starts a code item
     /// with no name: an operator, a second keyword, or the end of the line.
     #[test]
@@ -1668,21 +1705,26 @@ x = 1
     }
 
     const MARKDOWN: &str = "\
-# Title
+# ADR 0011: Command names
 prose
-## Second
+#520 adds the command palette
+## Context
 - a list
 
 ### Third
+#idea a tag
+####### seven is too many
 ";
 
     /// Headings are sections: a document outline for free. The blank line
     /// before the third heading matters: the grammar reads a heading right
     /// under a list item as the item's continuation, as `CommonMark`'s lazy
-    /// continuation does.
+    /// continuation does. A line with no space after its `#` characters, or
+    /// with more than 6 of them, is not a heading in `CommonMark`, though the
+    /// grammar makes it one (#756).
     #[test]
     fn markdown_headings_are_sections() {
-        assert_eq!(rows_of(Kind::Section, "README.md", MARKDOWN), vec![0, 2, 5]);
+        assert_eq!(rows_of(Kind::Section, "README.md", MARKDOWN), vec![0, 3, 6]);
         let rows = rows_of(Kind::Function, "README.md", MARKDOWN);
         assert!(rows.is_empty(), "{rows:?}");
     }
