@@ -90,14 +90,38 @@ impl App<'_> {
     /// `D`: put the cursor on the name of a code item that the word under
     /// the cursor names. With a project index, the code items of the
     /// other files of the project count too, and a picker opens when
-    /// there is more than one to go to.
+    /// there is more than one to go to. With no index, a name that the
+    /// file does not define starts the scan of the project (#742).
     pub(super) fn jump_to_definition(&mut self) {
         let Some(word) = self.word_under_cursor() else {
             self.report(NO_WORD, false);
             return;
         };
-        let found = self.project_definitions(&word);
-        let indexed = found.is_some();
+        let mut here: Vec<(usize, Kind)> = self
+            .document
+            .scanned_code_items()
+            .names
+            .iter()
+            .filter(|name| name.text == word)
+            .map(|name| (name.row, name.kind))
+            .collect();
+        here.dedup_by_key(|&mut (row, _)| row);
+        let mut found = self.project_definitions(&word);
+        if found.is_none() && here.is_empty() {
+            if !self.index_on_miss(&word) {
+                let text = format!(
+                    "no definition of {word} in this file (use :index to look in the project)"
+                );
+                self.report(&text, false);
+                return;
+            }
+            // A saved index serves, complete, at once (#743).
+            found = self.project_definitions(&word);
+            if !found.as_ref().is_some_and(|found| found.complete) {
+                self.report("no definition in this file; indexing project…", false);
+                return;
+            }
+        }
         let note = match &found {
             Some(found) if !found.complete => NOT_COMPLETE,
             _ => "",
@@ -109,22 +133,14 @@ impl App<'_> {
             .into_iter()
             .filter(|entry| entry.path != file)
             .collect();
-        let mut here: Vec<(usize, Kind)> = self
-            .document
-            .scanned_code_items()
-            .names
-            .iter()
-            .filter(|name| name.text == word)
-            .map(|name| (name.row, name.kind))
-            .collect();
-        here.dedup_by_key(|&mut (row, _)| row);
         if here.is_empty() && elsewhere.is_empty() {
-            let text = if indexed {
-                format!("no definition of {word} in the project{note}")
-            } else {
-                format!("no definition of {word} in this file (use :index to look in the project)")
-            };
-            self.report(&text, false);
+            if !note.is_empty() {
+                self.miss_during_scan(&word);
+            }
+            self.report(
+                &format!("no definition of {word} in the project{note}"),
+                false,
+            );
             return;
         }
         // No reveal shows a line that an exclude filter removes.

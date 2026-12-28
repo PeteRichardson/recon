@@ -218,7 +218,8 @@ _Avoid_: declaration, symbol, target, tag
 **Project index**:
 The code items of each source file of one project, by name, that `:index`
 reads. recon also starts that scan on its own when it starts on the root
-folder of a project, unless the project is too large. A name in it leads
+folder of a project, and when `D` finds no definition in the file of a
+project with no index, unless the project is too large. A name in it leads
 to the code items of that name in all the files of the project. Each
 project root has its own. It stays on disk after the
 session, so that the next scan reads only the files that are new or changed

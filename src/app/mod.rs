@@ -483,7 +483,7 @@ impl App<'_> {
             state: AppState::Running,
             finishing: None,
             writing: None,
-            indexing: indexing::Indexing::new(startup.index_cache.clone()),
+            indexing: indexing::Indexing::new(startup.index_cache.clone(), config.index_auto()),
             finished: None,
             terminate: None,
             status_reports: None,
