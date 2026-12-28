@@ -1769,8 +1769,9 @@ heading needs a space or a tab after its 1 to 6 `#` characters, as in
 CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
 heading. The filters are not regexes over the text: the same syntect grammar pass that
 colours the file says which lines begin a function, so `fn` in a comment or a
-string does not count, a closure binding does not count, and a Swift `func`
-counts even though bat's Swift grammar names nothing the way the others do.
+string does not count, a closure binding does not count, and a Swift `func`,
+`init`, `deinit` or `subscript` counts even though bat's Swift grammar names
+nothing the way the others do.
 Rust, Python, C, Go, JavaScript and Swift are covered; a kind a language has no
 notion of simply matches nothing there.
 
@@ -1791,8 +1792,9 @@ default foreground, `n` and `N` step over it, `Ctrl-n` dims it, and an
 exclude filter still removes it. `--emit lines` writes it, and
 `--no-neighbors` leaves it out with the neighbor lines. A code item with
 no body, such as a function signature in a trait, has no end line. The grammar
-gives the end line in Rust, C, Go, JavaScript and TypeScript, and for a Swift
-`func`; it gives none for a Swift `class` or for Python. `>` on a start
+gives the end line in Rust, C, Go, JavaScript and TypeScript. In Swift the
+braces give it, for each code item with a body, a `class` or an `init` too.
+Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
 [reveals](#filter-sets)).
 
