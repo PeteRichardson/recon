@@ -661,14 +661,15 @@ impl Kind {
     }
 
     /// The declaration keywords that start a code item of this kind, for
-    /// grammars that scope the keyword (`storage.type`) but leave the name
-    /// unscoped. bat's Swift grammar is the one that forced this: `class
-    /// Canvas` there is a `storage.type.swift` keyword followed by plain
-    /// text, and `func` names itself `entity.type.function.swift`, which is
-    /// not the convention either.
+    /// grammars that scope the keyword (`storage.type` or
+    /// `keyword.declaration`) but leave the name unscoped. bat's Swift
+    /// grammar is the one that forced this: `class Canvas` there is a
+    /// `storage.type.swift` keyword followed by plain text, `func` names
+    /// itself `entity.type.function.swift`, which is not the convention
+    /// either, and `init` is a `keyword.declaration.swift` (#758).
     fn keywords(self) -> &'static [&'static str] {
         match self {
-            Self::Function => &["fn", "func", "def", "fun"],
+            Self::Function => &["fn", "func", "def", "fun", "init", "deinit", "subscript"],
             Self::Class => &["class"],
             Self::Struct => &["struct"],
             Self::Enum => &["enum"],
@@ -732,6 +733,10 @@ impl fmt::Display for Kind {
         f.write_str(self.plural())
     }
 }
+
+/// The declaration keywords that no name comes after. Each code item takes
+/// its keyword as its name, as tree-sitter's Swift tags do (#758).
+const NAMED_BY_KEYWORD: [&str; 3] = ["init", "deinit", "subscript"];
 
 /// The kinds of code item one line starts. A bitset, because a line can
 /// start more than one — `trait Area { fn area(&self); }` on one line is
@@ -832,8 +837,11 @@ struct KindScopes {
     /// appears several times.
     named: Vec<(Kind, Scope)>,
     storage_type: Scope,
+    keyword_declaration: Scope,
     meta: Scope,
     meta_block: Scope,
+    string: Scope,
+    comment: Scope,
 }
 
 impl KindScopes {
@@ -845,9 +853,20 @@ impl KindScopes {
                 .flat_map(|&kind| kind.scopes().iter().map(move |text| (kind, scope(text))))
                 .collect(),
             storage_type: scope("storage.type"),
+            keyword_declaration: scope("keyword.declaration"),
             meta: scope("meta"),
             meta_block: scope("meta.block"),
+            string: scope("string"),
+            comment: scope("comment"),
         }
+    }
+
+    /// Whether a token under `stack` is in a string or a comment, where a
+    /// brace is text (#758).
+    fn is_text(&self, stack: &[Scope]) -> bool {
+        stack
+            .iter()
+            .any(|open| self.string.is_prefix_of(*open) || self.comment.is_prefix_of(*open))
     }
 
     /// What one token says about its line. `token` is the token's own text;
@@ -902,9 +921,14 @@ impl KindScopes {
         if text.is_empty() {
             return;
         }
-        let keyword = stack
-            .iter()
-            .any(|open| self.storage_type.is_prefix_of(*open));
+        // Swift's `super.init(…)` and `.init(…)` call an initializer: a
+        // keyword right after a `.` is a member's name (#758).
+        let member = std::mem::replace(&mut line.after_dot, text.ends_with('.'));
+        let keyword = !member
+            && stack.iter().any(|open| {
+                self.storage_type.is_prefix_of(*open)
+                    || self.keyword_declaration.is_prefix_of(*open)
+            });
         // The token after a declaration keyword names its code item for the
         // fallback, if it starts with an identifier: `class Canvas {`. A
         // second keyword (`class func`) or a symbol (`func +`) is no name.
@@ -920,7 +944,11 @@ impl KindScopes {
             for kind in Kind::ALL {
                 if kind.keywords().contains(&text) {
                     line.keyworded.insert(kind);
-                    line.awaiting.insert(kind);
+                    if NAMED_BY_KEYWORD.contains(&text) {
+                        line.names.push((kind, text.to_string(), true));
+                    } else {
+                        line.awaiting.insert(kind);
+                    }
                 }
             }
         }
@@ -944,6 +972,8 @@ struct LineNotes {
     open_names: KindSet,
     /// The kinds whose keyword was the last token that is not blank.
     awaiting: KindSet,
+    /// Whether the last token that is not blank ends with a `.`.
+    after_dot: bool,
 }
 
 /// The identifier `text` starts with, if any: a letter or `_`, then
@@ -970,8 +1000,9 @@ fn identifier(text: &str) -> Option<&str> {
 ///
 /// Two signals, combined per file. The grammar's `entity.name.<kind>` scope
 /// on a name is the primary one. A declaration keyword under `storage.type`
-/// is the fallback, and it is applied **only for kinds the grammar never
-/// named anywhere in this file**: C scopes `struct` in `struct point p;` as
+/// or `keyword.declaration`, and not right after a `.`, is the fallback,
+/// and it is applied **only for kinds the grammar never named anywhere in
+/// this file**: C scopes `struct` in `struct point p;` as
 /// `storage.type` too, and since the C grammar does name real struct
 /// code items, the fallback stays off for structs there. In a Swift file
 /// nothing is ever named, so the fallback carries all four kinds.
@@ -983,7 +1014,10 @@ fn identifier(text: &str) -> Option<&str> {
 /// than it started has a body, and the body ends on the first later line
 /// whose stack ends no deeper than that. A code item with no body opens
 /// nothing and has no extent. Python opens no such scope: its extents come
-/// from indentation instead, in [`indented_extents`].
+/// from indentation instead, in [`indented_extents`]. The Swift grammar
+/// opens none for a class and closes a function's at the first `}` in its
+/// body (#758): its extents come from brace depth instead, in
+/// [`braced_extents`].
 ///
 /// The same pass also keeps each code item's *name* (#736), from the same
 /// two signals: the text under the `entity.name.<kind>` scope, or, for a
@@ -1010,10 +1044,22 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     // Markdown and MultiMarkdown.
     let markdown = scope.starts_with("text.html.markdown");
     let mut layout = Vec::with_capacity(if indented { lines.len() } else { 0 });
+    // Swift's blocks are its braces, but the grammar closes a function's
+    // scope at the first `}` in its body (#758): what each line does to
+    // the brace depth, and no scope-depth extents.
+    let braced = scope == "source.swift";
+    let mut braces: Vec<BraceLine> = Vec::with_capacity(if braced { lines.len() } else { 0 });
 
     for (row, line) in lines.iter().enumerate() {
         if indented {
             layout.push(Layout::of(&line, stack.len() > 1));
+        }
+        if braced {
+            let mut brace = braces
+                .last()
+                .map_or_else(BraceLine::default, BraceLine::next);
+            brace.continues = continues_signature(&line);
+            braces.push(brace);
         }
         if line.len() > MAX_LINE_BYTES {
             continue;
@@ -1027,10 +1073,18 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         };
         let mut last = 0;
         let mut notes = LineNotes::default();
+        let mut brace = braces.last_mut();
         let mut note = |stack: &ScopeStack, start: usize, end: usize| {
             let end = end.min(line.len());
             if start < end {
-                scopes.note(stack.as_slice(), &line[start..end], &mut notes);
+                let token = &line[start..end];
+                scopes.note(stack.as_slice(), token, &mut notes);
+                if let Some(brace) = brace
+                    .as_deref_mut()
+                    .filter(|_| !scopes.is_text(stack.as_slice()))
+                {
+                    brace.count(token);
+                }
             }
         };
         for (pos, op) in &ops {
@@ -1058,7 +1112,7 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
             text.truncate(text.trim_end().len());
             (Name { row, kind, text }, by_keyword)
         }));
-        if indented {
+        if indented || braced {
             continue;
         }
         while let Some(&(start, before)) = open.last() {
@@ -1094,6 +1148,8 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         .collect();
     if indented {
         extents = indented_extents(&kinds, &layout);
+    } else if braced {
+        extents = braced_extents(&kinds, &braces);
     } else {
         // A line the fallback did not keep starts nothing, so it has no extent.
         extents.retain(|extent| !kinds[extent.start].is_empty());
@@ -1201,6 +1257,109 @@ fn indented_extents(kinds: &[KindSet], layout: &[Layout]) -> Vec<Extent> {
     extents
 }
 
+/// What one line of a language whose blocks are its braces does to the
+/// brace depth, and to the depth of the brackets a signature can go on in
+/// (#758).
+#[derive(Debug, Clone, Copy, Default)]
+struct BraceLine {
+    /// The brace depth before the line.
+    start: usize,
+    /// The lowest brace depth in the line.
+    low: usize,
+    /// The brace depth after the line.
+    end: usize,
+    /// The depth of `(` and `[` before the line.
+    brackets_start: usize,
+    /// The depth of `(` and `[` after the line.
+    brackets_end: usize,
+    /// Whether the line starts with a word that goes on with a signature.
+    continues: bool,
+}
+
+impl BraceLine {
+    /// The line after this one, before its tokens are counted.
+    fn next(&self) -> Self {
+        Self {
+            start: self.end,
+            low: self.end,
+            end: self.end,
+            brackets_start: self.brackets_end,
+            brackets_end: self.brackets_end,
+            continues: false,
+        }
+    }
+
+    fn count(&mut self, token: &str) {
+        for byte in token.bytes() {
+            match byte {
+                b'{' => self.end += 1,
+                b'}' => {
+                    self.end = self.end.saturating_sub(1);
+                    self.low = self.low.min(self.end);
+                }
+                b'(' | b'[' => self.brackets_end += 1,
+                b')' | b']' => self.brackets_end = self.brackets_end.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether `line` goes on with a Swift signature whose parameter list is
+/// closed: it starts with the result type, an effect, a `where` clause or
+/// the body.
+fn continues_signature(line: &str) -> bool {
+    let text = line.trim_start();
+    text.starts_with("->")
+        || text.starts_with('{')
+        || identifier(text)
+            .is_some_and(|word| ["throws", "rethrows", "async", "where"].contains(&word))
+}
+
+/// The extents of a language whose blocks are its braces (#758). A code
+/// item's body opens on the first line that ends deeper than the code item
+/// starts, and its extent ends on the first later line that goes back to
+/// that depth. The body can open after the code item's line, while its
+/// signature goes on: in an open `(`, or on a line that
+/// [`continues_signature`]. A code item whose signature ends without a
+/// body has no extent.
+///
+/// One pass with a stack of the open code items, innermost last, so the
+/// extents come out in order of their end lines.
+fn braced_extents(kinds: &[KindSet], braces: &[BraceLine]) -> Vec<Extent> {
+    // Each open code item's start, and the depth before it.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // The code item whose signature is not done yet: its start, and the
+    // brace and bracket depths before it.
+    let mut signature: Option<(usize, usize, usize)> = None;
+    let mut extents = Vec::new();
+    for (row, line) in braces.iter().enumerate() {
+        let goes_on = signature.take().filter(|&(_, depth, brackets)| {
+            (line.brackets_start > brackets || line.continues) && line.low >= depth
+        });
+        while let Some(&(start, before)) = open.last() {
+            if line.low > before {
+                break;
+            }
+            open.pop();
+            extents.push(Extent { start, end: row });
+        }
+        let item = if kinds[row].is_empty() {
+            goes_on
+        } else {
+            Some((row, line.start, line.brackets_start))
+        };
+        if let Some((start, depth, brackets)) = item {
+            if line.end > depth {
+                open.push((start, depth));
+            } else if line.low >= depth {
+                signature = Some((start, depth, brackets));
+            }
+        }
+    }
+    extents
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1298,6 +1457,121 @@ func topLevel() {}
         assert_eq!(rows_of(Kind::Enum, "a.swift", SWIFT), vec![5]);
     }
 
+    const SWIFT_MEMBERS: &str = "\
+final class Store {
+    init(names: [String]) {
+        self.names = names
+    }
+    deinit {
+        print(\"gone\")
+    }
+    subscript(index: Int) -> String {
+        names[index]
+    }
+}
+";
+
+    /// The grammar scopes `init`, `deinit` and `subscript` as
+    /// `keyword.declaration`, not `storage.type` (#758). They are functions
+    /// all the same.
+    #[test]
+    fn swift_initializers_and_subscripts_are_functions() {
+        assert_eq!(
+            rows_of(Kind::Function, "a.swift", SWIFT_MEMBERS),
+            vec![1, 4, 7]
+        );
+        assert_eq!(
+            extents_of("a.swift", SWIFT_MEMBERS),
+            vec![(1, 3), (4, 6), (7, 9), (0, 10)]
+        );
+    }
+
+    /// The grammar scopes `init` after a `.` as a declaration too, but
+    /// `super.init(…)` and `.init(…)` call an initializer: a keyword right
+    /// after a `.` is a member's name.
+    #[test]
+    fn a_swift_initializer_call_is_no_function() {
+        let text = "\
+final class View: NSView {
+    init(found: Int) {
+        super.init(frame: .zero)
+        let ids = names.compactMap(UUID.init(uuidString:))
+        let entry: Entry = .init(title: x)
+    }
+    convenience init(bundle: Bundle) { self.init(info: [:]) }
+}
+";
+        assert_eq!(rows_of(Kind::Function, "a.swift", text), vec![1, 6]);
+        assert_eq!(
+            names_of("a.swift", text),
+            named(&[
+                (0, Kind::Class, "View"),
+                (1, Kind::Function, "init"),
+                (6, Kind::Function, "init"),
+            ])
+        );
+    }
+
+    /// The example in #758: a closure and a one-line `if` in a body, then an
+    /// initializer, a deinitializer and a subscript. `functions` keeps rows
+    /// 4, 11, 13, 17, 19, 22, 24, 26, 28, 30, 32 and 34, counted from 1.
+    #[test]
+    fn the_swift_example_in_758_ends_each_function_on_its_brace() {
+        let text = "\
+final class Store {
+    var names: [String] = []
+
+    func perform(_ body: () throws -> Int) -> Int? {
+        do {
+            return try run { try body() }
+        } catch {
+            print(error)
+            return nil
+        }
+    }
+
+    func refresh(_ new: [String]) {
+        let old = names
+        if new != old { names = new }
+        print(old.count)
+    }
+
+    func plain() {
+        print(1)
+        print(2)
+    }
+
+    init(names: [String]) {
+        self.names = names
+    }
+
+    deinit {
+        print(\"gone\")
+    }
+
+    subscript(index: Int) -> String {
+        names[index]
+    }
+}
+";
+        assert_eq!(
+            rows_of(Kind::Function, "demo.swift", text),
+            vec![3, 12, 18, 23, 27, 31]
+        );
+        assert_eq!(
+            extents_of("demo.swift", text),
+            vec![
+                (3, 10),
+                (12, 16),
+                (18, 21),
+                (23, 25),
+                (27, 29),
+                (31, 33),
+                (0, 34)
+            ]
+        );
+    }
+
     // ---- names (#736) -----------------------------------------------------
 
     /// Each named code item of `text`, as `(row, kind, name)`.
@@ -1369,6 +1643,21 @@ func topLevel() {}
                 (4, Kind::Struct, "Point"),
                 (5, Kind::Enum, "Shape"),
                 (6, Kind::Function, "topLevel"),
+            ])
+        );
+    }
+
+    /// No name comes after `init`, `deinit` or `subscript`, so each takes
+    /// its keyword as its name, as tree-sitter's Swift tags do (#758).
+    #[test]
+    fn swift_initializers_and_subscripts_are_named_after_their_keyword() {
+        assert_eq!(
+            names_of("a.swift", SWIFT_MEMBERS),
+            named(&[
+                (0, Kind::Class, "Store"),
+                (1, Kind::Function, "init"),
+                (4, Kind::Function, "deinit"),
+                (7, Kind::Function, "subscript"),
             ])
         );
     }
@@ -1597,9 +1886,10 @@ trait Area {
     }
 
     /// bat's Swift grammar opens a scope for a `func` but none for a
-    /// `class`: the class gets no extent, and that is not an error.
+    /// `class`. The braces give both an extent (#758), and the class holds
+    /// its method.
     #[test]
-    fn a_swift_class_has_no_extent_but_its_func_does() {
+    fn a_swift_class_holds_its_func() {
         let text = "\
 class Canvas {
     func draw() {
@@ -1607,7 +1897,102 @@ class Canvas {
     }
 }
 ";
-        assert_eq!(extents_of("a.swift", text), vec![(1, 3)]);
+        assert_eq!(extents_of("a.swift", text), vec![(1, 3), (0, 4)]);
+    }
+
+    /// bat's Swift grammar closes a function's scope at the first `}` in
+    /// its body, here the closure's (#758). The function ends on its own
+    /// closing brace.
+    #[test]
+    fn a_swift_function_with_a_one_line_closure_ends_on_its_brace() {
+        let text = "\
+func perform(_ body: () throws -> Int) -> Int? {
+    do {
+        return try run { try body() }
+    } catch {
+        return nil
+    }
+}
+";
+        assert_eq!(extents_of("a.swift", text), vec![(0, 6)]);
+    }
+
+    /// A parameter list on two lines: the body opens on the second line,
+    /// and the extent starts on the `func` line.
+    #[test]
+    fn a_swift_signature_on_two_lines_stays_in_the_function() {
+        let text = "\
+func settingsChange(_ title: String = \"Cannot\",
+                    _ body: (Repository) throws -> Void) {
+    try body(repository)
+}
+";
+        assert_eq!(extents_of("a.swift", text), vec![(0, 3)]);
+    }
+
+    /// A signature goes on in a line that starts with `->`, `throws`,
+    /// `async`, `where` or `{`, after its parameter list closed.
+    #[test]
+    fn a_swift_result_type_on_its_own_line_stays_in_the_function() {
+        let text = "\
+func center(_ center: Center,
+            willPresent note: Note) async
+    -> Options {
+    [.banner]
+}
+func resolve(defaults: Defaults? = nil)
+    -> Sort {
+    .rank
+}
+func first<T>(_ items: [T]) -> T?
+    where T: Equatable
+{
+    items.first
+}
+";
+        assert_eq!(extents_of("a.swift", text), vec![(0, 4), (5, 8), (9, 13)]);
+    }
+
+    /// A protocol requirement has no body, so it has no extent, and the
+    /// requirement after it is not its body.
+    #[test]
+    fn a_swift_requirement_has_no_extent() {
+        let text = "\
+protocol Store {
+    func load(
+        id: Int) throws
+    var count: Int { get }
+}
+";
+        assert_eq!(extents_of("a.swift", text), vec![(0, 4)]);
+    }
+
+    /// A one-line `if` in the body closes the grammar's function scope too.
+    #[test]
+    fn a_swift_function_with_a_one_line_if_ends_on_its_brace() {
+        let text = "\
+func refresh(_ new: [String]) {
+    let old = names
+    if new != old { names = new }
+    print(old.count)
+}
+";
+        assert_eq!(extents_of("a.swift", text), vec![(0, 4)]);
+    }
+
+    /// A brace in a string or a comment is no block. A closure in an
+    /// interpolation is, but it closes on its line.
+    #[test]
+    fn a_brace_in_a_swift_string_or_comment_does_not_count() {
+        let text = r##"func a() {
+    let s = "{ not a brace"
+    // a } in a comment
+    let t = "\(items.map { $0 }) }"
+    /* a { in a block */
+    let r = #"raw { "#
+}
+"##;
+        assert_eq!(extents_of("a.swift", text), vec![(0, 6)]);
     }
 
     // ---- Python extents by indentation (#612) ------------------------------

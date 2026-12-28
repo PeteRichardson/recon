@@ -1957,15 +1957,21 @@ mod tests {
         assert_eq!(document.close_reveal(3), Some(1));
     }
 
-    /// A code item with no extent — bat's Swift grammar opens no scope for
-    /// a `class` — reveals the gap to the next visible line.
+    /// A code item with no extent — a protocol requirement has no body —
+    /// reveals the gap to the next visible line.
     #[test]
     fn a_reveal_on_a_code_item_with_no_extent_shows_the_gap() {
-        let lines = &["class Canvas {", "    func draw() {}", "}", "let x = 1"];
-        let filters = code_items_of(crate::syntax::Kind::Class);
+        let lines = &[
+            "protocol Store {",
+            "    func load() throws",
+            "    var count: Int { get }",
+            "    func save()",
+            "}",
+        ];
+        let filters = code_items_of(crate::syntax::Kind::Function);
         let mut document = hidden_file("t.swift", lines, &filters);
-        assert_eq!(document.visible(), &[0]);
-        assert_eq!(document.reveal(0), Some(0..4));
+        assert_eq!(document.visible(), &[1, 3]);
+        assert_eq!(document.reveal(1), Some(1..3));
     }
 
     /// Reveal an impl, reveal one of its functions, close the impl: only
