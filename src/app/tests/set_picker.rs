@@ -47,17 +47,41 @@ fn the_open_set_picker_covers_the_panes() {
     );
 }
 
-/// Unlisting the enabled set `a` on Enter disables it: its line stops
-/// matching and its header leaves the pane.
+/// Enter toggles a row, as it toggles a filter in the filter pane (#289).
+/// The change is staged: the picker stays open and nothing is applied.
 #[test]
-fn enter_applies_an_unlisting_and_the_view_updates() {
+fn enter_toggles_the_selected_row_and_the_picker_stays_open() {
+    let mut app = app_with_three_sets("set_picker_enter_toggles");
+    key(&mut app, KeyCode::Char('P'));
+    key(&mut app, KeyCode::Enter);
+    assert!(app.set_picker.is_some(), "Enter closed the picker");
+    let rows = app.set_picker.as_ref().unwrap().rows();
+    assert_eq!(rows[0], ("a".to_string(), false), "Enter did not toggle a");
+    key(&mut app, KeyCode::Enter);
+    let rows = app.set_picker.as_ref().unwrap().rows();
+    assert_eq!(
+        rows[0],
+        ("a".to_string(), true),
+        "a second Enter did not toggle a back"
+    );
+    assert!(
+        app.filters.sets().iter().all(|meta| meta.listed),
+        "staged, not applied"
+    );
+}
+
+/// `P` applies the staged unlisting of the enabled set `a`, which disables
+/// it: its line stops matching and its header leaves the pane. `P` opens
+/// the picker and closes it too (#289).
+#[test]
+fn big_p_applies_an_unlisting_and_the_view_updates() {
     let mut app = app_with_three_sets("set_picker_apply");
     assert_eq!(included(&app), 3, "sanity: alpha, beta, scratch");
     let a = set_index(&app, "a");
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
     assert!(app.filters.sets()[a].listed, "staged, not applied yet");
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     assert!(app.set_picker.is_none());
     assert!(!app.filters.sets()[a].listed);
     assert!(!app.filters.sets()[a].enabled);
@@ -88,10 +112,10 @@ fn a_set_listed_again_comes_back_as_its_file_describes_it() {
     let a = set_index(&app, "a");
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     assert!(app.filters.sets()[a].listed);
     assert!(!app.filters.sets()[a].enabled);
     assert!(
@@ -111,7 +135,7 @@ fn listing_during_a_peek_ends_the_peek_first() {
 
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
 
     assert!(app.peek.is_none(), "the peek survived a list change");
     assert_eq!(included(&app), 2, "the other two sets' flags came back");
@@ -144,7 +168,7 @@ fn the_filter_pane_cursor_follows_its_row_across_an_apply() {
     app.filters_pane.select(at);
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     let rows = widgets::filterlist::rows(&app.filters);
     let now = app.filters_pane.selected().expect("a selection");
     assert_eq!(rows[now], widgets::filterlist::Row::Header(b));
@@ -162,7 +186,7 @@ fn the_file_view_cursor_is_where_it_was_before_big_p() {
     key(&mut app, KeyCode::Char('P'));
     key(&mut app, KeyCode::Char('j'));
     key(&mut app, KeyCode::Char(' '));
-    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
     assert_eq!(cursor_source(&app), before);
     assert_eq!(app.focus, Focus::View);
 }
@@ -203,7 +227,7 @@ fn the_set_picker_search_moves_as_it_is_typed_and_esc_returns() {
     assert_eq!(picker_row(&app), 1, "Esc did not return to the origin");
 }
 
-/// Enter keeps the row; the next Enter applies the picker, and is not
+/// Enter keeps the row; the next Enter toggles that row, and is not
 /// swallowed as a bounce.
 #[test]
 fn enter_keeps_the_set_picker_search_row() {
@@ -215,13 +239,13 @@ fn enter_keeps_the_set_picker_search_row() {
     key(&mut app, KeyCode::Enter);
     assert!(app.prompt.is_none());
     assert_eq!(picker_row(&app), 2);
-    key(&mut app, KeyCode::Char(' '));
     key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Char('P'));
+    assert!(app.set_picker.is_none());
     assert!(
-        app.set_picker.is_none(),
+        !app.filters.sets()[c].listed,
         "the Enter after the search was lost"
     );
-    assert!(!app.filters.sets()[c].listed);
 }
 
 #[test]

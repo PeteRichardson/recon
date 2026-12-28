@@ -1,6 +1,6 @@
 //! The set picker (#284): every known set, to list or unlist.
 //!
-//! `L` opens it over the whole window, not over one pane. The filter pane
+//! `P` opens it over the whole window, not over one pane. The filter pane
 //! is what a change here alters, and a picker that left it visible and
 //! unchanged while the user toggled would look like a bug.
 //!
@@ -9,10 +9,11 @@
 //! and a set the user seldom uses is found by name. The checkbox means
 //! **listed**, never enabled: a listed set that is disabled is checked too.
 //!
-//! Changes are staged. Space flips a row's checkbox and nothing else;
-//! `Enter` hands `App` the rows that differ from what they were, and `Esc`
-//! hands it nothing. So the picker never touches `ActiveFilters`, and a
-//! cancelled session leaves no trace.
+//! Changes are staged. `Enter` or Space flips a row's checkbox and nothing
+//! else, as `Enter` toggles in the filter pane (#289); `P`, the key that
+//! opened the picker, hands `App` the rows that differ from what they were,
+//! and `Esc` hands it nothing. So the picker never touches `ActiveFilters`,
+//! and a cancelled session leaves no trace.
 //!
 //! `/` searches the rows (#285): a regex over the name and the description,
 //! the same as every other `/` in recon. It is a motion (ADR 0001): it moves
@@ -35,7 +36,7 @@ pub(crate) enum SetPickerOutcome {
     Open,
     /// `Esc`: closed, every change discarded.
     Cancelled,
-    /// `Enter`: closed. Each `(set, listed)` is a set whose checkbox now
+    /// `P`: closed. Each `(set, listed)` is a set whose checkbox now
     /// differs from its listed state when the picker opened, by set index.
     Applied(Vec<(usize, bool)>),
     /// `/`: `App` opens a search prompt over the picker, which stays open.
@@ -220,7 +221,7 @@ impl SetPicker {
         Clear.render(area, buf);
         let block = Block::bordered()
             .title(" Filter sets ")
-            .title_bottom(" Space list/unlist · / search · Enter apply · Esc cancel ");
+            .title_bottom(" Enter list/unlist · / search · P apply · Esc cancel ");
         let inner = block.inner(area);
         block.render(area, buf);
 
@@ -346,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn space_toggles_and_enter_reports_only_what_changed() {
+    fn a_toggle_is_staged_and_apply_reports_only_what_changed() {
         let filters = filters();
         let mut p = SetPicker::new(&filters);
         assert_eq!(p.perform(A::SetsToggle), SetPickerOutcome::Open);
@@ -400,6 +401,19 @@ mod tests {
         assert!(rows[1].contains("[x] alpha"), "{}", rows[1]);
         assert!(rows[2].contains("[x] code   Functions"), "{}", rows[2]);
         assert!(rows[3].contains("[x] zeta   last by name"), "{}", rows[3]);
+    }
+
+    /// The bottom border names the keys (#289): Enter toggles, as in the
+    /// filter pane, and `P`, which opened the picker, applies.
+    #[test]
+    fn the_bottom_border_names_the_keys() {
+        let mut p = SetPicker::new(&filters());
+        let rows = drawn(&mut p, 80, 8);
+        assert!(
+            rows[7].contains(" Enter list/unlist · / search · P apply · Esc cancel "),
+            "{}",
+            rows[7]
+        );
     }
 
     /// #473: a set that references point into says how many, so the user
