@@ -93,6 +93,33 @@ fn the_index_finds_a_definition_in_another_file() {
     );
 }
 
+/// The scan reads a `.h` file with the language its text shows (#768): a
+/// C++ class in a header is in the index, which the Objective-C grammar
+/// did not find.
+#[test]
+fn the_index_finds_a_class_in_a_cpp_header() {
+    let root = project("project_index_cpp_header");
+    put(
+        &root,
+        "include/store.h",
+        "#pragma once\n\nclass Db {\n public:\n  int open(const char *path);\n};\n",
+    );
+    let mut app = app_over(&root.join("src/main.rs"));
+    run(&mut app, "index");
+    finish_index(&mut app);
+
+    let found = app.project_definitions("Db").expect("an index");
+
+    assert_eq!(
+        found.entries,
+        [Entry {
+            path: root.join("include/store.h"),
+            row: 2,
+            kind: Kind::Class,
+        }]
+    );
+}
+
 /// Write `body` to `root/relative`, and make the folders it needs.
 pub(super) fn put(root: &Path, relative: &str, body: &str) {
     let path = root.join(relative);

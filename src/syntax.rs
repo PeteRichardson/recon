@@ -34,7 +34,7 @@ use ratatui::style::{Color, Modifier, Style};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{
     Color as SynColor, FontStyle, Style as SynStyle, Theme as SynTheme, ThemeSet,
@@ -309,18 +309,115 @@ fn style(style: SynStyle) -> Style {
 
 /// The grammar for `path`, or `None` when the file should stay uncoloured.
 ///
-/// [`PLAIN_EXTENSIONS`] are refused before any lookup. Otherwise the whole
+/// [`PLAIN_EXTENSIONS`] are refused before any lookup. A `.h` file gets
+/// its grammar from its text (#768). Otherwise the whole
 /// file name is tried before the extension, which is what catches
 /// `Makefile`, `Dockerfile` and `.zshrc`; the first line is the fallback for
 /// an extensionless script with a shebang. Plain text is a grammar the set
 /// does define — `.txt` maps to it — and is reported as `None`, since running
 /// a parser that colours nothing is pure cost.
-fn detect(path: &Path, first_line: Option<&str>) -> Option<&'static SyntaxReference> {
+fn detect(path: &Path, lines: &Lines) -> Option<&'static SyntaxReference> {
     if has_plain_extension(path) {
         return None;
     }
-    let by_first_line = || first_line.and_then(|line| syntaxes().find_syntax_by_first_line(line));
+    if is_header(path)
+        && let Some(syntax) = header_syntax(lines)
+    {
+        return Some(syntax);
+    }
+    let by_first_line = || {
+        lines
+            .get(0)
+            .and_then(|line| syntaxes().find_syntax_by_first_line(&line))
+    };
     not_plain(by_name(path).or_else(by_first_line)?)
+}
+
+/// Whether `path` is a `.h` file, which C, C++ and Objective-C all use.
+fn is_header(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("h"))
+}
+
+/// How many lines of a `.h` file [`header_syntax`] reads (#768). In the
+/// C++ headers of leveldb and absl, the first C++ form is at most on line
+/// 795.
+const HEADER_LINES: usize = 2_000;
+
+/// The grammar of a `.h` file, from the code in its first
+/// [`HEADER_LINES`] lines (#768): Objective-C when a line starts with
+/// `#import`, `@interface` or `@protocol`, else C++ when a line has a C++
+/// form, else C. Text in comments and strings is not code, and a
+/// preprocessor line is not a C++ form: C headers keep C++ in macros for
+/// C++ readers.
+fn header_syntax(lines: &Lines) -> Option<&'static SyntaxReference> {
+    /// The start of a line that only Objective-C has.
+    static OBJECTIVE_C: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:@interface|@protocol|#\s*import)\b").expect("a valid pattern")
+    });
+    /// A form that C++ has and C does not: `class X {` or `class X :`,
+    /// `namespace X {`, `template <`, an access label, `a::b`.
+    static CPP: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"\bclass\s+[A-Za-z_]\w*\s*(?:\{|:(?:[^:]|$))",
+            r"|\bnamespace\s*(?:[A-Za-z_]\w*)?\s*\{",
+            r"|\btemplate\s*<",
+            r"|\b(?:public|private|protected)\s*:(?:[^:]|$)",
+            r"|\w::[A-Za-z_~]",
+        ))
+        .expect("a valid pattern")
+    });
+    let mut in_comment = false;
+    let mut in_directive = false;
+    let mut cpp = false;
+    for line in lines.range(0..lines.len().min(HEADER_LINES)) {
+        let code = code_of(&line, &mut in_comment);
+        if OBJECTIVE_C.is_match(&code) {
+            return syntaxes().find_syntax_by_name("Objective-C");
+        }
+        // A directive goes on to the next line when this one ends in `\`.
+        let directive = in_directive || code.trim_start().starts_with('#');
+        in_directive = directive && line.trim_end().ends_with('\\');
+        cpp = cpp || (!directive && CPP.is_match(&code));
+    }
+    syntaxes().find_syntax_by_name(if cpp { "C++" } else { "C" })
+}
+
+/// `line` with each comment, string and character literal changed to one
+/// space, so only its C code is left. `in_comment` is true while a `/* */`
+/// comment is open: it comes in from the line before and goes out to the
+/// next.
+fn code_of(line: &str, in_comment: &mut bool) -> String {
+    let mut code = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if *in_comment {
+            if c == '*' && chars.next_if_eq(&'/').is_some() {
+                *in_comment = false;
+            }
+            continue;
+        }
+        match c {
+            '/' if chars.next_if_eq(&'/').is_some() => break,
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                *in_comment = true;
+                code.push(' ');
+            }
+            '"' | '\'' => {
+                while let Some(inner) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == c {
+                        break;
+                    }
+                }
+                code.push(' ');
+            }
+            _ => code.push(c),
+        }
+    }
+    code
 }
 
 /// Whether a grammar claims the file at `path`, as far as its name tells
@@ -436,7 +533,7 @@ impl Highlighter {
         let Theme::On(theme) = theme else {
             return None;
         };
-        let syntax = detect(path, lines.get(0).as_deref())?;
+        let syntax = detect(path, lines)?;
         Some(Self::new(theme, syntax, lines.len()))
     }
 
@@ -1026,7 +1123,7 @@ fn identifier(text: &str) -> Option<&str> {
 /// identifier after its keyword on the same line has no name.
 #[must_use]
 pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
-    let syntax = detect(path, lines.get(0).as_deref())?;
+    let syntax = detect(path, lines)?;
     let scopes = KindScopes::new();
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
@@ -1627,6 +1724,35 @@ final class Store {
         assert_eq!(
             names_of("a.c", C),
             named(&[(0, Kind::Struct, "point"), (1, Kind::Function, "main")])
+        );
+    }
+
+    /// A C++ header gets the C++ grammar for its code items too (#768).
+    /// The Objective-C grammar found none of these.
+    #[test]
+    fn cpp_header_code_items_keep_their_names() {
+        let header = "\
+#pragma once
+
+namespace store {
+
+class Db {
+ public:
+  int open(const char *path);
+};
+
+int count();
+
+}  // namespace store
+";
+        assert_eq!(
+            names_of("include/db.h", header),
+            named(&[
+                (2, Kind::Module, "store"),
+                (4, Kind::Class, "Db"),
+                (6, Kind::Function, "open"),
+                (9, Kind::Function, "count"),
+            ])
         );
     }
 
@@ -2333,6 +2459,134 @@ int main(void) { return 0; }
         assert!(name(".zshrc", "export X=1").is_some());
         assert!(name("run", "#!/bin/sh").is_some(), "found by shebang");
         assert_eq!(name("run", "no shebang here"), None);
+    }
+
+    /// The grammar that colours a `.h` file with `text` in it (#768).
+    fn header_grammar(text: &str) -> Option<String> {
+        Highlighter::for_file(Theme::builtin(), Path::new("include/api.h"), &lines(text))
+            .map(|highlighter| highlighter.syntax_name().to_string())
+    }
+
+    /// C, C++ and Objective-C all use `.h`: a header with a C++ form in it
+    /// is C++, whatever the extension says.
+    #[test]
+    fn a_header_with_a_cpp_form_gets_the_cpp_grammar() {
+        let header = "\
+#pragma once
+#include <string>
+
+namespace store {
+
+class Db {
+ public:
+  virtual ~Db();
+};
+
+}  // namespace store
+";
+        assert_eq!(header_grammar(header).as_deref(), Some("C++"));
+    }
+
+    /// A header with no C++ form and no Objective-C one is C. The
+    /// `extern "C"` block that C headers keep for C++ readers is not a C++
+    /// form.
+    #[test]
+    fn a_header_with_no_cpp_or_objective_c_form_gets_the_c_grammar() {
+        let header = "\
+#ifndef API_H
+#define API_H
+#ifdef __cplusplus
+extern \"C\" {
+#endif
+
+typedef struct point { int x, y; } Point;
+int api_open(const char *path);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
+";
+        assert_eq!(header_grammar(header).as_deref(), Some("C"));
+    }
+
+    /// A C++ form in a comment or in a string is not code, so it does not
+    /// make a C header C++.
+    #[test]
+    fn a_cpp_form_in_a_comment_or_a_string_does_not_count() {
+        let header = "\
+/* Port of std::string_view.
+ * template <class T> is not used.
+ */
+// Like Db::open in the C++ API.
+#define USAGE \"usage: tool::run\"
+static const char *name = \"ns::name\";
+static const char sep = ':';
+int api_open(const char *path); /* class Db { */
+";
+        assert_eq!(header_grammar(header).as_deref(), Some("C"));
+    }
+
+    /// A C header can hold C++ in its macros for C++ readers. A
+    /// preprocessor line, and each line that a `\` continues it onto, is
+    /// not a C++ form.
+    #[test]
+    fn a_cpp_form_in_a_preprocessor_line_does_not_count() {
+        let header = "\
+#if defined(__cplusplus)
+#  define API_BEGIN namespace api {
+#  define API_CAST(type, value) \\
+     static_cast<type>(value); \\
+     api::check(value)
+#endif
+
+int api_open(const char *path);
+";
+        assert_eq!(header_grammar(header).as_deref(), Some("C"));
+    }
+
+    /// A line that starts with `#import`, `@interface` or `@protocol`
+    /// makes a header Objective-C.
+    #[test]
+    fn a_header_with_an_objective_c_line_gets_the_objective_c_grammar() {
+        for header in [
+            "#import <Foundation/Foundation.h>\n\nint count(void);\n",
+            "// Shapes.\n\n@interface Shape : NSObject\n@end\n",
+            "  @protocol Drawing\n- (void)draw;\n@end\n",
+        ] {
+            assert_eq!(
+                header_grammar(header).as_deref(),
+                Some("Objective-C"),
+                "{header}"
+            );
+        }
+    }
+
+    /// An Objective-C++ header has C++ forms too. The Objective-C line
+    /// wins, also when the C++ form comes first.
+    #[test]
+    fn an_objective_c_line_wins_over_an_earlier_cpp_form() {
+        let header = "\
+namespace bridge {
+int count();
+}
+
+@interface Bridge : NSObject
+@end
+";
+        assert_eq!(header_grammar(header).as_deref(), Some("Objective-C"));
+    }
+
+    /// The rule reads only the first lines of a header, so that a very
+    /// large file costs no more than a small one. A C++ form after them is
+    /// not seen.
+    #[test]
+    fn a_cpp_form_after_the_first_two_thousand_lines_is_not_seen() {
+        let c_part = "int api_open(const char *path);\n".repeat(1_999);
+        let near = format!("{c_part}namespace api {{\n}}\n");
+        assert_eq!(header_grammar(&near).as_deref(), Some("C++"));
+        let far = format!("{c_part}\nnamespace api {{\n}}\n");
+        assert_eq!(header_grammar(&far).as_deref(), Some("C"));
     }
 
     /// The bundle *has* a `log` grammar — this pins that it is refused, and

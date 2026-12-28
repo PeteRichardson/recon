@@ -3593,6 +3593,15 @@ recognised, by extension first (`.rs`, `.swift`, `.toml`), then by file name
 claims, a `.txt`, a binary file and a directory listing all render exactly as
 before.
 
+A `.h` file can be C, C++ or Objective-C, so recon reads the code in its first
+2,000 lines to choose. A line that starts with `#import`, `@interface` or
+`@protocol` makes it Objective-C. Else a C++ form makes it C++: `class X {` or
+`class X :`, `namespace X {`, `template <`, an access label (`public:`,
+`private:`, `protected:`), or `a::b`. Else it is C. Text in comments and
+strings does not count, and preprocessor lines do not count for C++, because C
+headers often keep C++ there for C++ readers. Colour, code items, `D` and
+`:index` all use the result.
+
 `.log` files are deliberately plain. bat's bundle does have a `log` grammar,
 but it is generic — it colours bare numbers, dates, IPv4 octets, quoted
 strings, `key=value` and URLs, whatever the log's own format — and on a
