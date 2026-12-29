@@ -334,7 +334,7 @@ pub(crate) fn joined<'a>(typed: &'a str, also: Option<&str>) -> std::borrow::Cow
 /// impossible but is answered by running the `\b` machinery, and the regex
 /// crate's fast DFA cannot run a Unicode `\b` over non-ASCII text: every
 /// line with so much as an arrow in it fell back to a far slower engine,
-/// eleven times over, for a question whose answer is fixed (#265). A class
+/// once for each built-in kind, for a question whose answer is fixed (#265). A class
 /// that contains no character compiles to a dead state and costs nothing
 /// per line.
 const NEVER: &str = r"[^\s\S]";

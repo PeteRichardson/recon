@@ -50,6 +50,10 @@ pub const DEFAULT_PRIORITY: i32 = 50;
 /// rather than silently meaning OR.
 const ONLY_MODE: &str = "or";
 
+/// What the built-in filter `interfaces` was called before #769. A profile
+/// that names it stops the load, and the refusal gives the new name.
+const RETIRED_KIND_NAME: (&str, Kind) = ("traits", Kind::Interface);
+
 #[derive(Deserialize, Debug, Default)]
 #[serde(deny_unknown_fields)]
 struct FileSchema {
@@ -392,12 +396,18 @@ fn parse_sets(sets: BTreeMap<String, SetSchema>, path: &Path) -> Result<Vec<Load
                     .find(|member| !Kind::ALL.iter().any(|kind| kind.plural() == *member))
                 {
                     let kinds: Vec<&str> = Kind::ALL.iter().map(|kind| kind.plural()).collect();
+                    let (old, new) = RETIRED_KIND_NAME;
+                    let hint = if missing == old {
+                        format!(" (the built-in filter `{old}` is now `{}`)", new.plural())
+                    } else {
+                        String::new()
+                    };
                     return Err(invalid(
                         &name,
                         None,
                         format!(
                             "profile {profile:?} names {missing:?}, which is not a filter in \
-                             this set; the built-in filters are {}",
+                             this set{hint}; the built-in filters are {}",
                             kinds.join(", ")
                         ),
                     ));
@@ -1707,6 +1717,18 @@ pattern = 'plain'
         assert!(message.contains("\"nope\""), "{message}");
         assert!(message.contains("functions"), "lists the kinds: {message}");
         assert!(message.contains("sections"), "lists the kinds: {message}");
+    }
+
+    /// `traits` was the filter's name before #769. A profile written for it
+    /// stops the load, and the message gives the new name.
+    #[test]
+    fn a_builtin_profile_that_names_traits_gives_the_new_name() {
+        let message = rejected("[sets.code]\n[sets.code.profiles]\ntyp = ['types', 'traits']\n");
+        assert!(message.contains("profile \"typ\""), "{message}");
+        assert!(
+            message.contains("the built-in filter `traits` is now `interfaces`"),
+            "{message}"
+        );
     }
 
     /// `Error::Invalid` names the filter by its `name` when it has one (#200);

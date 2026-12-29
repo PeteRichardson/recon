@@ -500,7 +500,7 @@ mod tests {
         );
         assert_eq!(
             set.scan_off().expect("off").to_string(),
-            "file matching off: 129 patterns (11 built-in), limit 128"
+            "file matching off: 129 patterns (12 built-in), limit 128"
         );
     }
 

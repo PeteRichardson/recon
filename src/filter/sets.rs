@@ -1805,7 +1805,7 @@ mod tests {
             .collect();
         let expected: Vec<&str> = Kind::ALL.iter().map(|kind| kind.plural()).collect();
         assert_eq!(kinds, expected);
-        assert_eq!(kinds[..4], ["functions", "classes", "structs", "enums"]);
+        assert_eq!(kinds[..4], ["functions", "methods", "classes", "structs"]);
         assert!(set.filters_in(index).all(|(_, f)| !f.enabled));
         assert!(
             set.filters_in(index)
@@ -1906,6 +1906,20 @@ mod tests {
         )
         .expect("kinds are the built-in set's filter names (#441)");
         assert_eq!(on(&set), ["functions", "structs"]);
+        // #769: `traits` is now `interfaces`, and `methods` is new.
+        assert_eq!(
+            set.enable_named(CODE_SET, Some(&["traits".to_string()])),
+            Err(EnableError::UnknownItem {
+                set: CODE_SET.to_string(),
+                item: "traits".to_string(),
+            })
+        );
+        set.enable_named(
+            CODE_SET,
+            Some(&["methods".to_string(), "interfaces".to_string()]),
+        )
+        .expect("the names of #769");
+        assert_eq!(on(&set), ["methods", "interfaces"]);
     }
 
     /// The grammar pass is paid only once a code filter takes effect.
