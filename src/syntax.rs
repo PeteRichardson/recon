@@ -79,6 +79,9 @@ const RESYNC_LOOKBACK: usize = 64;
 /// so `.LOG` is a log too.
 const PLAIN_EXTENSIONS: [&str; 1] = ["log"];
 
+#[cfg(feature = "tree-sitter")]
+mod tree;
+
 /// A line longer than this is left uncoloured.
 ///
 /// Grammar regexes are written for source lines, and a minified megabyte on
@@ -1095,6 +1098,22 @@ fn identifier(text: &str) -> Option<&str> {
 /// or `None` when no grammar claims the file, in which case no line starts
 /// anything.
 ///
+/// The syntect grammar that colours the file says its language. Where
+/// recon has a tree-sitter grammar for that language, the code items come
+/// from its syntax tree (ADR 0024); otherwise from [`syntect_items`].
+#[must_use]
+pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
+    let syntax = detect(path, lines)?;
+    #[cfg(feature = "tree-sitter")]
+    if let Some(items) = tree::code_items(&syntax.name, lines) {
+        return Some(items);
+    }
+    Some(syntect_items(syntax, lines))
+}
+
+/// The code items of `lines` from the scopes of the syntect grammar
+/// `syntax`.
+///
 /// A whole-file pass, unlike colouring, which [`Highlighter`] does lazily
 /// under a budget: a filter needs every line's answer at once, and the
 /// answer for a source file is the kind of thing that fits in memory (one
@@ -1129,9 +1148,7 @@ fn identifier(text: &str) -> Option<&str> {
 /// kind the fallback carries, the identifier that starts the next token
 /// after the keyword. That second one is a heuristic. A code item with no
 /// identifier after its keyword on the same line has no name.
-#[must_use]
-pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
-    let syntax = detect(path, lines)?;
+fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
     let scopes = KindScopes::new();
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
@@ -1267,12 +1284,12 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         .map(|(name, _)| name)
         .collect();
     mark_methods(&mut kinds, &extents, &mut names);
-    Some(CodeItems {
+    CodeItems {
         kinds,
         extents,
         keeps_end_lines: !indented,
         names,
-    })
+    }
 }
 
 /// The kinds whose functions are methods (#769).
@@ -1523,11 +1540,19 @@ mod tests {
 
     // ---- code items (#123) ------------------------------------------------
 
+    /// The code items the syntect scan finds in `lines`, read from a file
+    /// named `name`: also where `code_items` reads a tree-sitter tree.
+    fn scanned(name: &str, lines: &Lines) -> CodeItems {
+        syntect_items(
+            detect(Path::new(name), lines).expect("a bundled grammar"),
+            lines,
+        )
+    }
+
     /// The rows of `text` that start `kind`, by index.
     fn rows_of(kind: Kind, name: &str, text: &str) -> Vec<usize> {
         let lines = lines(text);
-        let found = code_items(Path::new(name), &lines).expect("a bundled grammar");
-        found
+        scanned(name, &lines)
             .kinds
             .iter()
             .enumerate()
@@ -1733,12 +1758,15 @@ final class Store {
 
     /// Each named code item of `text`, as `(row, kind, name)`.
     fn names_of(file: &str, text: &str) -> Vec<(usize, Kind, String)> {
-        let lines = lines(text);
-        code_items(Path::new(file), &lines)
-            .expect("a bundled grammar")
+        names_in(&scanned(file, &lines(text)))
+    }
+
+    /// Each named code item of `items`, as `(row, kind, name)`.
+    fn names_in(items: &CodeItems) -> Vec<(usize, Kind, String)> {
+        items
             .names
-            .into_iter()
-            .map(|name| (name.row, name.kind, name.text))
+            .iter()
+            .map(|name| (name.row, name.kind, name.text.clone()))
             .collect()
     }
 
@@ -2107,8 +2135,7 @@ func main() {}
     /// Each extent of `text`, as `(start, end)` rows.
     fn extents_of(name: &str, text: &str) -> Vec<(usize, usize)> {
         let lines = lines(text);
-        code_items(Path::new(name), &lines)
-            .expect("a bundled grammar")
+        scanned(name, &lines)
             .extents
             .iter()
             .map(|extent| (extent.start, extent.end))
@@ -2436,6 +2463,215 @@ int main(void) { return 0; }
     #[test]
     fn a_log_file_has_no_code_items() {
         assert!(code_items(Path::new("app.log"), &lines("fn main() {}\n")).is_none());
+    }
+
+    // ---- code items from tree-sitter (#773) -------------------------------
+
+    /// The code items that `code_items` finds where recon has a tree-sitter
+    /// grammar.
+    #[cfg(feature = "tree-sitter")]
+    mod from_tree {
+        use super::*;
+
+        /// The code items `code_items` finds in `text`, read from a file named
+        /// `name`: from tree-sitter where recon has the grammar.
+        fn parsed(name: &str, text: &str) -> CodeItems {
+            code_items(Path::new(name), &lines(text)).expect("a bundled grammar")
+        }
+
+        /// A Rust `const fn` is a function and not a constant (decision 9 of
+        /// #757). The syntect scan makes it both, from its `const` keyword.
+        #[test]
+        fn a_rust_const_fn_is_only_a_function() {
+            let items = parsed(
+                "a.rs",
+                "const fn limit() -> u32 { 10 }\nconst LIMIT: u32 = 10;\n",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[(0, Kind::Function, "limit"), (1, Kind::Constant, "LIMIT")])
+            );
+            assert_eq!(items.kinds[0], KindSet::of(&[Kind::Function]));
+        }
+
+        /// Each Rust code item has the kind #757 gives it, and the name after
+        /// its keyword. An `impl` is named by its type: the last segment of a
+        /// path, without a reference or generic arguments.
+        #[test]
+        fn rust_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "a.rs",
+                "\
+    struct Point { x: u32 }
+    union Bits { word: u32 }
+    enum Shape { Dot }
+    trait Area {}
+    type Alias = u32;
+    mod inner {}
+    static COUNT: u32 = 0;
+    macro_rules! say { () => {} }
+    impl Area for Point {}
+    impl Widget for &mut App<'_> {}
+    impl Clipboard for std::rc::Rc<Recording> {}
+    ",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Struct, "Point"),
+                    (1, Kind::Struct, "Bits"),
+                    (2, Kind::Enum, "Shape"),
+                    (3, Kind::Interface, "Area"),
+                    (4, Kind::Type, "Alias"),
+                    (5, Kind::Module, "inner"),
+                    (6, Kind::Constant, "COUNT"),
+                    (7, Kind::Macro, "say"),
+                    (8, Kind::Impl, "Point"),
+                    (9, Kind::Impl, "App"),
+                    (10, Kind::Impl, "Rc"),
+                ])
+            );
+        }
+
+        /// A function in an `impl` or a trait is a method, also a trait's
+        /// signature with no body and one on the line of its trait. A function
+        /// in a function or in a module stays a function.
+        #[test]
+        fn a_rust_function_in_an_impl_or_a_trait_is_a_method() {
+            let items = parsed(
+                "a.rs",
+                "\
+    trait Area { fn area(&self) -> f64; }
+    impl Point {
+        fn new() -> Self {
+            fn helper() {}
+            Point
+        }
+    }
+    mod inner {
+        fn free() {}
+    }
+    ",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Interface, "Area"),
+                    (0, Kind::Method, "area"),
+                    (1, Kind::Impl, "Point"),
+                    (2, Kind::Method, "new"),
+                    (3, Kind::Function, "helper"),
+                    (7, Kind::Module, "inner"),
+                    (8, Kind::Function, "free"),
+                ])
+            );
+            assert_eq!(
+                items.kinds[0],
+                KindSet::of(&[Kind::Interface, Kind::Method])
+            );
+        }
+
+        /// A Rust code item starts on the line of its name, not on the line of
+        /// its attribute or of its `pub`. Its extent goes from there to its last
+        /// line, an inner extent before the one that holds it. A one-line code
+        /// item has no extent; a code item with no body over more than one
+        /// line has one.
+        #[test]
+        fn rust_code_items_start_on_their_name_and_end_on_their_last_line() {
+            let items = parsed(
+                "a.rs",
+                "\
+    #[derive(Debug)]
+    pub(crate)
+    struct Point {
+        x: u32,
+    }
+    impl Point {
+        fn new() -> Self {
+            Point { x: 0 }
+        }
+        fn zero() {}
+    }
+    const LIMITS: [u32; 2] = [
+        1, 2,
+    ];
+    ",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (2, Kind::Struct, "Point"),
+                    (5, Kind::Impl, "Point"),
+                    (6, Kind::Method, "new"),
+                    (9, Kind::Method, "zero"),
+                    (11, Kind::Constant, "LIMITS"),
+                ])
+            );
+            assert!(items.kinds[0].is_empty() && items.kinds[1].is_empty());
+            let extents: Vec<_> = items
+                .extents
+                .iter()
+                .map(|extent| (extent.start, extent.end))
+                .collect();
+            assert_eq!(extents, vec![(2, 4), (6, 8), (5, 10), (11, 13)]);
+            assert!(items.keeps_end_lines);
+        }
+
+        /// A file over 10 MiB keeps the syntect scan. The two scans differ on a
+        /// `const fn`: syntect makes it a constant too. The long comment that
+        /// takes the file over the limit is a line syntect does not read.
+        #[test]
+        fn a_rust_file_over_ten_mib_keeps_the_syntect_scan() {
+            let pad = crate::views::read::MAX_PREVIEW_BYTES as usize;
+            let at_limit = format!("const fn f() {{}}\n//{}\n", "x".repeat(pad - 19));
+            let over = format!("const fn f() {{}}\n//{}\n", "x".repeat(pad - 18));
+            assert_eq!(at_limit.len() as u64, crate::views::read::MAX_PREVIEW_BYTES);
+            assert_eq!(
+                parsed("a.rs", &at_limit).kinds[0],
+                KindSet::of(&[Kind::Function])
+            );
+            assert_eq!(
+                parsed("a.rs", &over).kinds[0],
+                KindSet::of(&[Kind::Function, Kind::Constant])
+            );
+        }
+
+        /// A line over 10,000 bytes, line end not counted, starts no code
+        /// item, as no line over it is coloured: none in the kinds or the
+        /// names, and no extent.
+        #[test]
+        fn a_rust_line_over_ten_thousand_bytes_starts_no_code_item() {
+            let padded =
+                |code: &str, len: usize| format!("{code} //{}", "x".repeat(len - code.len() - 3));
+            let text = format!(
+                "{}\n{}\n}}\nfn short() {{}}\n",
+                padded("fn at_limit() {}", MAX_LINE_BYTES),
+                padded("fn long() {", MAX_LINE_BYTES + 1),
+            );
+            let items = parsed("a.rs", &text);
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Function, "at_limit"),
+                    (3, Kind::Function, "short")
+                ])
+            );
+            assert!(items.kinds[1].is_empty());
+            assert_eq!(items.extents, Vec::new());
+        }
+
+        /// A Rust file with a syntax error keeps the code items of its tree
+        /// (decision 7 of #757): tree-sitter recovers past the error, and the
+        /// syntect scan is not a fallback.
+        #[test]
+        fn a_rust_syntax_error_keeps_the_tree_sitter_items() {
+            let items = parsed(
+                "a.rs",
+                "const fn first() {}\nfn broken( {\nstruct After {}\n",
+            );
+            assert_eq!(items.kinds[0], KindSet::of(&[Kind::Function]));
+            assert!(names_in(&items).contains(&(2, Kind::Struct, "After".to_owned())));
+        }
     }
 
     /// One line can start two kinds, and a `KindSet` says both.

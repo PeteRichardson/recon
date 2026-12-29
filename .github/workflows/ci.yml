@@ -81,7 +81,8 @@ jobs:
   # feature is how Gen 1's provider code could rot unnoticed (#392). What is
   # left for this job is the build nobody else makes, `--no-default-features`,
   # the TLS-free escape hatch. It stays built here so the escape hatch cannot
-  # rot either.
+  # rot either. It is also the one job without `tree-sitter` (#757, ADR
+  # 0024), so its tests run the syntect code items for every language.
   no-default-features:
     name: --no-default-features (Linux)
     runs-on: ubuntu-latest

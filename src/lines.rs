@@ -216,6 +216,15 @@ impl Lines {
         }
     }
 
+    /// All the text, line ends included, when the lines keep it: not for
+    /// an index (#51), which reads its lines from the file. A row of the
+    /// text, counted by `\n`, is the row of the same line here.
+    #[cfg(feature = "tree-sitter")]
+    #[must_use]
+    pub(crate) fn text(&self) -> Option<&str> {
+        self.file.is_none().then_some(self.text.as_str())
+    }
+
     /// The bytes of text the lines hold, line ends included.
     #[must_use]
     pub fn text_len(&self) -> usize {

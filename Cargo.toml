@@ -191,6 +191,12 @@ syntect = { version = "5.3", default-features = false, features = [
 ] }
 two-face = "0.5"
 
+# Code items for the languages that have a grammar here (#757, ADR 0024):
+# the runtime, and one crate per grammar. Each grammar crate builds its
+# parser from C, and its version must use an ABI the runtime reads.
+tree-sitter = { version = "0.27", optional = true }
+tree-sitter-rust = { version = "0.24", optional = true }
+
 # The advanced filter engine (#474, ADR 0008): lookaround, which the `regex`
 # crate does not have. The same Oniguruma that `regex-onig` above already
 # links for syntect, named here so recon can call it; `default-features =
@@ -260,11 +266,15 @@ ignore = "0.4.35"
 # nameable, so `--no-default-features` is still the TLS-free build, and CI
 # builds it so the escape cannot rot.
 [features]
-default = ["llm-providers"]
+default = ["llm-providers", "tree-sitter"]
 # The Gen 2 generation feature (#475): LLM providers behind the filter
 # editor's request line, over the OpenAI and Anthropic protocols. The key
 # stays in the environment, in the variable api_key_env names (#692).
 llm-providers = ["dep:ureq", "dep:serde_json"]
+# Code items from a syntax tree (#757, ADR 0024): a tree-sitter grammar for
+# each language recon has one for, in place of the colour grammar's scopes.
+# Without it, every language keeps the syntect scan.
+tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-rust"]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
 # put over fd 0 so the writer gets SIGPIPE. `dup2_stdin` is the safe form of

@@ -189,11 +189,13 @@ _Avoid_: context (that is a *Sense*), `-A`/`-B`/`-C` (those are grep's names)
 
 **Code item**:
 One function, method, class, struct, enum, type, interface, module, impl,
-constant, macro or section in a source file, as the syntax grammar finds it:
-one of syntect's code items (its "definitions"). A *Code filter* selects one
-kind of them.
+constant, macro or section in a source file. Where recon has a parser
+for the language of the file (Rust), the code items come from its syntax
+tree; else they come from the colour grammar (syntect's "definitions"). A
+code item starts on the line of its name. A *Code filter* selects one kind
+of them.
 _Avoid_: definition (that is a code item that a name names, see *Definition*),
-syntax definition, code definition, symbol
+syntax definition, code definition, symbol, tag (tree-sitter's word)
 
 **Method**:
 A function whose nearest enclosing code item is a class, struct, enum, impl
@@ -209,7 +211,7 @@ _Avoid_: trait, protocol (the Rust and Swift names)
 **Code filter**:
 A filter in the built-in `code` set that matches the lines that start
 one kind of code item in a source file, such as functions or impls. The
-syntax grammar of the file finds the lines, not a pattern.
+parser or the colour grammar of the file finds the lines, not a pattern.
 _Avoid_: outline filter, symbol filter
 
 **Extent** (of a code item):
