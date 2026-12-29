@@ -196,6 +196,8 @@ two-face = "0.5"
 # parser from C, and its version must use an ABI the runtime reads.
 tree-sitter = { version = "0.27", optional = true }
 tree-sitter-rust = { version = "0.24", optional = true }
+tree-sitter-c = { version = "0.24", optional = true }
+tree-sitter-cpp = { version = "0.23", optional = true }
 
 # The advanced filter engine (#474, ADR 0008): lookaround, which the `regex`
 # crate does not have. The same Oniguruma that `regex-onig` above already
@@ -274,7 +276,12 @@ llm-providers = ["dep:ureq", "dep:serde_json"]
 # Code items from a syntax tree (#757, ADR 0024): a tree-sitter grammar for
 # each language recon has one for, in place of the colour grammar's scopes.
 # Without it, every language keeps the syntect scan.
-tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-rust"]
+tree-sitter = [
+    "dep:tree-sitter",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-c",
+    "dep:tree-sitter-cpp",
+]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
 # put over fd 0 so the writer gets SIGPIPE. `dup2_stdin` is the safe form of

@@ -2672,6 +2672,371 @@ int main(void) { return 0; }
             assert_eq!(items.kinds[0], KindSet::of(&[Kind::Function]));
             assert!(names_in(&items).contains(&(2, Kind::Struct, "After".to_owned())));
         }
+
+        /// Each C code item has the kind #757 gives it. A function-like
+        /// `#define` is only a macro, and a prototype with no body is no code
+        /// item, `extern` or not (#774). `typedef struct named {…} Named;`
+        /// gives a struct and a type; a struct with no body gives neither.
+        #[test]
+        fn c_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "a.c",
+                "\
+#define LIMIT 10
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+struct point { int x; };
+union bits { int word; };
+enum shape { DOT };
+typedef struct named { int x; } Named;
+typedef int (*handler)(int);
+typedef struct point point_t;
+extern int proto(void);
+int count(void);
+int main(void) { struct point p; return 0; }
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Macro, "LIMIT"),
+                    (1, Kind::Macro, "MAX"),
+                    (2, Kind::Struct, "point"),
+                    (3, Kind::Struct, "bits"),
+                    (4, Kind::Enum, "shape"),
+                    (5, Kind::Struct, "named"),
+                    (5, Kind::Type, "Named"),
+                    (6, Kind::Type, "handler"),
+                    (7, Kind::Type, "point_t"),
+                    (10, Kind::Function, "main"),
+                ])
+            );
+            assert_eq!(items.kinds[1], KindSet::of(&[Kind::Macro]));
+            assert!(items.kinds[8].is_empty() && items.kinds[9].is_empty());
+        }
+
+        /// A C function starts on the row of its name, not on the row of a
+        /// GNU-style return type (decision 6 of #757). A `#define` ends on
+        /// its last continuation line, though its node takes the newline
+        /// after it.
+        #[test]
+        fn c_code_items_start_on_their_name_and_end_on_their_last_line() {
+            let items = parsed(
+                "a.c",
+                "\
+static int
+gnu_style(int a)
+{
+    return a;
+}
+#define SWAP(a, b) \\
+    do { int t = a; a = b; b = t; } while (0)
+#define ONE 1
+struct point {
+    int x;
+};
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Function, "gnu_style"),
+                    (5, Kind::Macro, "SWAP"),
+                    (7, Kind::Macro, "ONE"),
+                    (8, Kind::Struct, "point"),
+                ])
+            );
+            assert!(items.kinds[0].is_empty());
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 4), (5, 6), (8, 10)]);
+        }
+
+        /// A struct, union or enum with a body but no name is a code item
+        /// with no name, from its keyword to its last row (decided
+        /// 2026-12-29 for #774). `typedef struct {…} Point;` so gives two
+        /// items, as the named form does: the struct and `Point`.
+        #[test]
+        fn a_c_struct_or_enum_with_no_name_is_a_code_item() {
+            let items = parsed(
+                "a.c",
+                "\
+typedef struct {
+    int x;
+} Point;
+enum { RED, GREEN };
+static const struct {
+    int key;
+} table[] = {
+    { 1 },
+};
+struct outer {
+    struct {
+        int y;
+    } inner;
+};
+union { int word; } bits;
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (2, Kind::Type, "Point"),
+                    (6, Kind::Constant, "table"),
+                    (9, Kind::Struct, "outer"),
+                ])
+            );
+            let structs = KindSet::of(&[Kind::Struct]);
+            assert_eq!(items.kinds[0], structs);
+            assert_eq!(items.kinds[3], KindSet::of(&[Kind::Enum]));
+            assert_eq!(items.kinds[4], structs);
+            assert_eq!(items.kinds[10], structs);
+            assert_eq!(items.kinds[14], structs);
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(0, 2), (4, 6), (6, 8), (10, 12), (9, 13)]);
+        }
+
+        /// A `const` with a value at file level is a constant, one for each
+        /// name it gives (decision 10 of #757). A `const` in a function is
+        /// local, and an `extern` one with no value is a declaration only.
+        #[test]
+        fn a_c_constant_is_at_file_level_and_has_a_value() {
+            let items = parsed(
+                "a.c",
+                "\
+static const int LIMIT = 10;
+const int A = 1, B = 2;
+const char *const NAMES[] = {
+    \"a\",
+};
+static volatile int ticks = 0;
+extern const int SHARED;
+const char *label(void);
+int main(void) {
+    const int local = 1;
+    return local;
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Constant, "LIMIT"),
+                    (1, Kind::Constant, "A"),
+                    (1, Kind::Constant, "B"),
+                    (2, Kind::Constant, "NAMES"),
+                    (8, Kind::Function, "main"),
+                ])
+            );
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(2, 4), (8, 11)]);
+        }
+
+        /// Code in an `#if 0` branch gives no code items, and code in the
+        /// `#elif` or `#else` after `#if 1` gives none (decision 5 of
+        /// #757). The `#elif` and `#else` after `#if 0` are live, and so
+        /// are `#if (0)`, `#if FOO && 0` and `#ifdef`: only a bare `0` or
+        /// `1` is read.
+        #[test]
+        fn c_code_in_a_dead_branch_is_no_code_item() {
+            let items = parsed(
+                "a.c",
+                "\
+#if 0
+int dead_if(void) { return 0; }
+#elif 1
+int live_elif(void) { return 0; }
+#else
+int live_else(void) { return 0; }
+#endif
+#if 1
+int live_if(void) { return 0; }
+#elif X
+int dead_elif(void) { return 0; }
+#else
+int dead_else(void) { return 0; }
+#endif
+#if (0)
+int live_parens(void) { return 0; }
+#endif
+#if FOO && 0
+int live_and(void) { return 0; }
+#endif
+#ifdef FOO
+int live_ifdef(void) { return 0; }
+#endif
+#if 0
+#if 1
+int dead_inner(void) { return 0; }
+#endif
+#endif
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (3, Kind::Function, "live_elif"),
+                    (5, Kind::Function, "live_else"),
+                    (8, Kind::Function, "live_if"),
+                    (15, Kind::Function, "live_parens"),
+                    (18, Kind::Function, "live_and"),
+                    (21, Kind::Function, "live_ifdef"),
+                ])
+            );
+        }
+
+        /// Each C++ code item has the kind #757 gives it, and starts on the
+        /// row of its name, not on a `template` row. A function declared or
+        /// defined in a class is a method, a constructor, a destructor and
+        /// an operator too, and so is `Db::open` out of the class. A
+        /// function pointer in a class is no method.
+        #[test]
+        fn cpp_code_items_have_their_kinds_names_and_starts() {
+            let items = parsed(
+                "a.cpp",
+                "\
+namespace store {
+template <typename T>
+class Db {
+public:
+    Db();
+    ~Db();
+    int open(const char *path);
+    bool operator==(const Db &other) const;
+    int size() const { return 0; }
+    int (*callback)(int);
+};
+struct Point { int x; };
+using Id = int;
+constexpr int Limit = 4;
+}
+template <typename T>
+Db<T>::Db()
+{
+}
+int Db::open(const char *path) { return 0; }
+int free_fn(void) { return 0; }
+#if 0
+int dead_cpp(void) { return 0; }
+#endif
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "store"),
+                    (2, Kind::Class, "Db"),
+                    (4, Kind::Method, "Db"),
+                    (5, Kind::Method, "~Db"),
+                    (6, Kind::Method, "open"),
+                    (7, Kind::Method, "operator=="),
+                    (8, Kind::Method, "size"),
+                    (11, Kind::Struct, "Point"),
+                    (12, Kind::Type, "Id"),
+                    (13, Kind::Constant, "Limit"),
+                    (16, Kind::Method, "Db"),
+                    (19, Kind::Method, "open"),
+                    (20, Kind::Function, "free_fn"),
+                ])
+            );
+            assert!(items.kinds[1].is_empty() && items.kinds[15].is_empty());
+            assert!(items.kinds[9].is_empty());
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(2, 10), (0, 14), (16, 18)]);
+        }
+
+        /// More C++ forms of a code item. A cast operator is named
+        /// `operator bool`, and a nested namespace by its last name. A
+        /// constant with two qualifiers is one code item. A friend is no
+        /// method, and a constant in a class is no constant.
+        #[test]
+        fn cpp_cast_operators_templates_and_qualifiers() {
+            let items = parsed(
+                "a.cpp",
+                "\
+namespace a::b {
+constexpr const char *Name = \"x\";
+}
+class Wrap {
+    operator bool() const;
+    int &ref();
+    template <typename U> int get(U u);
+    friend bool same(Wrap, Wrap);
+    static constexpr int N = 3;
+};
+Wrap::operator bool() const { return true; }
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "b"),
+                    (1, Kind::Constant, "Name"),
+                    (3, Kind::Class, "Wrap"),
+                    (4, Kind::Method, "operator bool"),
+                    (5, Kind::Method, "ref"),
+                    (6, Kind::Method, "get"),
+                    (10, Kind::Method, "operator bool"),
+                ])
+            );
+        }
+
+        /// A C++ class with a body but no name is a code item with no name,
+        /// as a C struct is, and a function in it is a method.
+        #[test]
+        fn a_cpp_class_with_no_name_is_a_code_item() {
+            let items = parsed(
+                "a.cpp",
+                "\
+class {
+public:
+    int get() { return 1; }
+} single;
+",
+            );
+            assert_eq!(names_in(&items), named(&[(2, Kind::Method, "get")]));
+            assert_eq!(items.kinds[0], KindSet::of(&[Kind::Class]));
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(0, 3)]);
+        }
+
+        /// A `.h` file gets the tree of the grammar #768 chooses for it: a
+        /// C++ header the C++ tree, a C header the C tree. An Objective-C
+        /// header keeps the syntect scan, which makes a function-like
+        /// `#define` a function.
+        #[test]
+        fn a_header_gets_the_tree_of_its_grammar() {
+            let cpp = parsed(
+                "include/db.h",
+                "\
+#pragma once
+namespace store {
+class Db {
+ public:
+  int open(const char *path);
+};
+int count();
+}
+",
+            );
+            assert_eq!(
+                names_in(&cpp),
+                named(&[
+                    (1, Kind::Module, "store"),
+                    (2, Kind::Class, "Db"),
+                    (4, Kind::Method, "open"),
+                ])
+            );
+            let max = "#define MAX(a, b) ((a) > (b) ? (a) : (b))\n";
+            let c = parsed("include/api.h", &format!("{max}int api_open(void);\n"));
+            assert_eq!(names_in(&c), named(&[(0, Kind::Macro, "MAX")]));
+            let objective_c = parsed(
+                "include/shape.h",
+                &format!("{max}@interface Shape : NSObject\n@end\n"),
+            );
+            assert_eq!(
+                names_in(&objective_c)[0],
+                (0, Kind::Function, "MAX".to_owned())
+            );
+        }
     }
 
     /// One line can start two kinds, and a `KindSet` says both.

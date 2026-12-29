@@ -190,16 +190,17 @@ _Avoid_: context (that is a *Sense*), `-A`/`-B`/`-C` (those are grep's names)
 **Code item**:
 One function, method, class, struct, enum, type, interface, module, impl,
 constant, macro or section in a source file. Where recon has a parser
-for the language of the file (Rust), the code items come from its syntax
-tree; else they come from the colour grammar (syntect's "definitions"). A
-code item starts on the line of its name. A *Code filter* selects one kind
-of them.
+for the language of the file (Rust, C and C++), the code items come from
+its syntax tree; else they come from the colour grammar (syntect's
+"definitions"). A code item starts on the line of its name. A *Code filter*
+selects one kind of them.
 _Avoid_: definition (that is a code item that a name names, see *Definition*),
 syntax definition, code definition, symbol, tag (tree-sitter's word)
 
 **Method**:
 A function whose nearest enclosing code item is a class, struct, enum, impl
-or *Interface*. A function inside a function or a module is a function, not a
+or *Interface*. A function defined outside its class, as `Db::open` is, is a
+method too. A function inside a function or a module is a function, not a
 method.
 _Avoid_: member function
 

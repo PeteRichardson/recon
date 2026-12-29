@@ -1770,21 +1770,47 @@ blocks and Swift extensions; `sections` is the headings of a Markdown or
 AsciiDoc file, an outline from the same mechanism for free. A Markdown
 heading needs a space or a tab after its 1 to 6 `#` characters, as in
 CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
-heading. The filters are not regexes over the text. For a Rust file, a
-parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file into a
-syntax tree, and the tree says which lines begin a code item. For the other
+heading. The filters are not regexes over the text. For a Rust, C or C++
+file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
+into a syntax tree, and the tree says which lines begin a code item. For the other
 languages, the same syntect grammar pass that colours the file says it
 (syntect calls these items "definitions"). So `fn` in a comment or a string
 does not count, a closure binding does not count, and a Swift `func`, `init`,
 `deinit` or `subscript` counts even though bat's Swift grammar names nothing
 the way the others do. In Rust, a code item starts on the line of its name,
 not on the line of an attribute; `constants` holds `static` items too, but
-not a `const fn`, which is a function; and `structs` holds a `union`. A Rust
-file over 10 MiB keeps the colour grammar's code items, because a syntax
-tree takes 17 to 50 times the size of the file in memory. In each language,
-a line over 10,000 bytes starts no code item.
-Rust, Python, C, Go, JavaScript and Swift are covered; a kind a language has no
-notion of simply matches nothing there.
+not a `const fn`, which is a function; and `structs` holds a `union`.
+
+In C and C++, a code item also starts on the line of its name: not on the
+line of a GNU-style return type, and not on a `template` line. These are the
+other rules:
+
+- Only a definition is a code item. A prototype with no body is not, and an
+  `extern` one is not. In a C++ class, a function with no body is a method.
+- `macros` holds each `#define`. A `#define` with arguments is a macro, not a
+  function.
+- `structs` holds a `struct` and a `union`. A `struct`, `union`, `enum` or
+  C++ `class` with no name is a code item with no name. So
+  `typedef struct {…} Point;` gives a struct and the type `Point`, and
+  `typedef struct point {…} point_t;` gives the struct `point` and the type
+  `point_t`.
+- `types` holds each `typedef`, a function-pointer `typedef` too, and a C++
+  `using X = …`.
+- `constants` holds a `const` or `constexpr` with a value at file or
+  namespace level. One in a function is local and is not a constant.
+- `modules` holds a C++ `namespace`. A function with a qualified name, such
+  as `Db::open`, is a method. The tree does not show if `Db` is a class or a
+  namespace, so a function defined as `ns::f` is a method too.
+- Code in an `#if 0` branch is not a code item, and nor is code in the
+  `#elif` or `#else` branch after `#if 1`. recon reads only a bare `0` or
+  `1`: `#if (0)`, `#if FOO && 0` and `#ifdef` are live code.
+- An Objective-C `.h` file keeps the colour grammar's code items.
+
+A Rust, C or C++ file over 10 MiB keeps the colour grammar's code items,
+because a syntax tree takes 17 to 50 times the size of the file in memory.
+In each language, a line over 10,000 bytes starts no code item.
+Rust, Python, C, C++, Go, JavaScript and Swift are covered; a kind a language
+has no notion of simply matches nothing there.
 
 A code filter also keeps the *end line* of each code item it matches
 (usually its closing brace), so that hide mode reads as an outline:
@@ -1802,10 +1828,10 @@ An end line is kept the way a [neighbor line](#filter-sets) is: in the
 default foreground, `n` and `N` step over it, `Ctrl-n` dims it, and an
 exclude filter still removes it. `--emit lines` writes it, and
 `--no-neighbors` leaves it out with the neighbor lines. A code item with
-no body, such as a function signature in a trait, has no end line. In Rust
-the syntax tree gives the end line, after a signature on more than one line
-too, and a `const` or a `static` on more than one line has one. The colour
-grammar gives it in C, Go, JavaScript and TypeScript. In Swift the
+no body, such as a function signature in a trait, has no end line. In Rust,
+C and C++ the syntax tree gives the end line, after a signature on more than
+one line too, and a `const`, a `static` or a `#define` on more than one line
+has one. The colour grammar gives it in Go, JavaScript and TypeScript. In Swift the
 braces give it, for each code item with a body, a `class` or an `init` too.
 Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
@@ -3676,8 +3702,8 @@ landing point. A block comment or raw string opened further back than that is
 coloured wrong until it closes — the same trade every editor makes on a jump.
 Lines over 10,000 bytes are left plain; a minified file on one line is not
 worth seconds of regex. The one whole-file parse is the code filters':
-enabling one parses the whole file once — a Rust file with its tree-sitter
-parser, any other file with the grammar over every line — because a filter
+enabling one parses the whole file once — a Rust, C or C++ file with its
+tree-sitter parser, any other file with the grammar over every line — because a filter
 needs every line's answer at once — see *Code filters*.
 
 ---

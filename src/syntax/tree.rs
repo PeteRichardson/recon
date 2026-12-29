@@ -50,11 +50,31 @@ static RUST: LazyLock<Grammar> = LazyLock::new(|| {
     )
 });
 
+static C: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_c::LANGUAGE.into(),
+        include_str!("queries/c.scm"),
+    )
+});
+
+/// C++ has each C code item, so its query is the C query and then its own.
+static CPP: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_cpp::LANGUAGE.into(),
+        concat!(
+            include_str!("queries/c.scm"),
+            include_str!("queries/cpp.scm")
+        ),
+    )
+});
+
 /// The detection map: the tree-sitter grammar for the syntect grammar
 /// named `syntax`, if recon has one.
 fn grammar(syntax: &str) -> Option<&'static Grammar> {
     match syntax {
         "Rust" => Some(&RUST),
+        "C" => Some(&C),
+        "C++" => Some(&CPP),
         _ => None,
     }
 }
@@ -83,8 +103,9 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     let tree = parser.parse(text, None)?;
     let mut cursor = QueryCursor::new();
     let mut matches = cursor.matches(&grammar.query, tree.root_node(), text.as_bytes());
-    // Each pattern captures a different type of node, at most one time, so
-    // no node is two items.
+    // A pattern can match one node more than one time, as the C constant
+    // pattern does once for each qualifier of `constexpr const`; the first
+    // match makes the item.
     let mut items = Vec::new();
     let mut by_node = HashMap::new();
     while let Some(found) = matches.next() {
@@ -98,6 +119,12 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
             }
         }
         let Some((kind, node)) = item else { continue };
+        if by_node.contains_key(&node.id())
+            || (kind == Kind::Constant && in_body(node))
+            || dead(node, text)
+        {
+            continue;
+        }
         by_node.insert(node.id(), items.len());
         items.push(Item { kind, node, name });
     }
@@ -111,33 +138,45 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
         if lines.line(start.row).len() > MAX_LINE_BYTES {
             continue;
         }
+        let name = item.name.and_then(head);
         // A function is a method when the code item nearest around it is
-        // one of `METHOD_HOLDERS` (#769).
+        // one of `METHOD_HOLDERS` (#769), or when it is defined out of its
+        // class, as `Db::open` is. A function in a C++ namespace has the
+        // same form, `store::open`, and is a method too: the tree does not
+        // tell a class from a namespace.
+        let qualified = name
+            .and_then(|name| name.parent())
+            .is_some_and(|parent| parent.kind() == "qualified_identifier");
         let kind = if item.kind == Kind::Function
-            && holder(item.node, &by_node).is_some_and(|at| holders.contains(items[at].kind))
+            && (qualified
+                || holder(item.node, &by_node).is_some_and(|at| holders.contains(items[at].kind)))
         {
             Kind::Method
         } else {
             item.kind
         };
         kinds[start.row].insert(kind);
-        let end = item.node.end_position().row;
+        // A node that ends at the start of a row, as a C `#define` takes its
+        // newline, ends on the row before.
+        let end = item.node.end_position();
+        let end = if end.column == 0 && end.row > start.row {
+            end.row - 1
+        } else {
+            end.row
+        };
         if end > start.row {
             extents.push(Extent {
                 start: start.row,
                 end,
             });
         }
-        if let Some(name) = item.name.and_then(head) {
+        if let Some(name) = name {
             names.push((
                 start,
                 Name {
                     row: start.row,
                     kind,
-                    text: name
-                        .utf8_text(text.as_bytes())
-                        .unwrap_or_default()
-                        .to_owned(),
+                    text: name_text(name, text).to_owned(),
                 },
             ));
         }
@@ -155,8 +194,11 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
 }
 
 /// The identifier that names a type: `App` for `&mut App<'_>`, `Rc` for
-/// `std::rc::Rc<T>`. Other names are their own identifier. `None` for a
-/// type with no one name, such as a tuple.
+/// `std::rc::Rc<T>`. A C declarator is named by the identifier in it:
+/// `handler` for `(*handler)(int)`. A C++ name is its last part: `open`
+/// for `Db<T>::open`, `b` for `namespace a::b`; `~Db` and `operator==` are
+/// names. Other names are their own identifier. `None` for a type with no
+/// one name, such as a tuple.
 fn head(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {
         node = match node.kind() {
@@ -164,12 +206,76 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
                 node.child_by_field_name("type")?
             }
             "scoped_type_identifier" | "scoped_identifier" => node.child_by_field_name("name")?,
-            "identifier" | "type_identifier" | "primitive_type" | "metavariable" => {
+            "pointer_declarator"
+            | "function_declarator"
+            | "array_declarator"
+            | "init_declarator" => node.child_by_field_name("declarator")?,
+            "parenthesized_declarator" | "reference_declarator" => node.named_child(0)?,
+            "qualified_identifier" | "template_type" | "template_function" => {
+                node.child_by_field_name("name")?
+            }
+            "nested_namespace_specifier" => node.named_children(&mut node.walk()).last()?,
+            "identifier"
+            | "type_identifier"
+            | "primitive_type"
+            | "metavariable"
+            | "field_identifier"
+            | "namespace_identifier"
+            | "destructor_name"
+            | "operator_name"
+            | "operator_cast" => {
                 return Some(node);
             }
             _ => return None,
         };
     }
+}
+
+/// The text of the name `node`. A cast operator, `operator bool() const`,
+/// is named `operator bool`: the text before its declarator.
+fn name_text<'text>(node: Node<'_>, text: &'text str) -> &'text str {
+    let end = match node.kind() {
+        "operator_cast" => node
+            .child_by_field_name("declarator")
+            .map_or(node.end_byte(), |declarator| declarator.start_byte()),
+        _ => node.end_byte(),
+    };
+    text.get(node.start_byte()..end)
+        .unwrap_or_default()
+        .trim_end()
+}
+
+/// Whether `node` is in a C or C++ function body. A constant there is
+/// local, not a code item: C and C++ constants are at file or namespace
+/// level (#757). No other grammar has the node.
+fn in_body(node: Node<'_>) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .any(|node| node.kind() == "compound_statement")
+}
+
+/// Whether `node` is in a branch of an `#if 0` or `#if 1` that the C
+/// preprocessor drops: the `#if 0` branch, or the `#elif` and `#else`
+/// after `#if 1` (#757). Only a bare `0` or `1` is read, so `#if (0)` is
+/// live. No grammar but C and C++ has the node.
+fn dead(node: Node<'_>, text: &str) -> bool {
+    let mut child = node;
+    while let Some(parent) = child.parent() {
+        if parent.kind() == "preproc_if"
+            && let Some(condition) = parent.child_by_field_name("condition")
+            && condition.kind() == "number_literal"
+        {
+            let in_alternative = parent
+                .child_by_field_name("alternative")
+                .is_some_and(|alternative| alternative.id() == child.id());
+            match condition.utf8_text(text.as_bytes()) {
+                Ok("0") if !in_alternative => return true,
+                Ok("1") if in_alternative => return true,
+                _ => {}
+            }
+        }
+        child = parent;
+    }
+    false
 }
 
 /// The index in `by_node` of the code item nearest around `node`.

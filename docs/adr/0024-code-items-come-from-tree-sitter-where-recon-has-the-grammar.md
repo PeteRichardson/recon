@@ -36,7 +36,8 @@ gives a syntax tree, so each code item has an exact start, end and parent.
   finds (Rust `impl`, `const` and trait method signatures, C `#define`, C++
   `namespace`) and tag some items two times. A function is a method by
   where it is in the tree — its nearest enclosing code item is a class,
-  struct, enum, impl or interface — not by the query.
+  struct, enum, impl or interface — or by a qualified name such as
+  `Db::open`, not by the query.
 - **The same 12 kinds on both paths** (#769). A construct gets the same
   kind in each language. The tree-sitter path drops the extra kinds that
   the syntect scopes added as a side effect, such as a Rust `const fn` that
