@@ -1758,10 +1758,14 @@ from the prompt` after the prompt.
 
 #### Code filters
 
-One set is built in: `code`, with eleven filters — `functions`,
-`classes`, `structs`, `enums`, `types`, `traits`, `modules`, `impls`,
+One set is built in: `code`, with twelve filters — `functions`, `methods`,
+`classes`, `structs`, `enums`, `types`, `interfaces`, `modules`, `impls`,
 `constants`, `macros` and `sections` — that select the lines *starting* a
-code item of that kind: one of syntect's code items (its "definitions"). `traits` covers traits, interfaces and protocols;
+code item of that kind: one of syntect's code items (its "definitions").
+`methods` is the functions whose nearest enclosing code item is a class, a
+struct, an enum, an impl or an interface; a function inside a function or a
+module stays in `functions`. `interfaces` covers traits, interfaces and
+protocols (it was called `traits` in v0.16 and before);
 `modules` covers modules, namespaces and packages; `impls` covers Rust `impl`
 blocks and Swift extensions; `sections` is the headings of a Markdown or
 AsciiDoc file, an outline from the same mechanism for free. A Markdown
@@ -1820,10 +1824,11 @@ default = ["functions"]
 typedefs = ["types", "structs", "enums"]
 ```
 
-A profile's members are the eleven filter names above — `functions`,
-`classes`, `structs`, `enums`, `types`, `traits`, `modules`, `impls`,
-`constants`, `macros`, `sections` — and naming anything else is refused at
-startup, as a file set's profile naming a missing filter is. A profile must
+A profile's members are the twelve filter names above — `functions`,
+`methods`, `classes`, `structs`, `enums`, `types`, `interfaces`, `modules`,
+`impls`, `constants`, `macros`, `sections` — and naming anything else is
+refused at startup, as a file set's profile naming a missing filter is. A
+profile that still names `traits` gets the new name in the message. A profile must
 not take one of these names. With `autoload`
 and a `default` the set starts with that subset on; `--set code:typedefs`
 applies a profile from the command line, the same as for any set, and

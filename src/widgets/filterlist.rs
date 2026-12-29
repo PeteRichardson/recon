@@ -1303,7 +1303,8 @@ mod tests {
             expanded[3].contains("   [ ] inc functions"),
             "no number: {expanded:?}"
         );
-        assert!(expanded[6].contains("   [ ] inc enums"), "{expanded:?}");
+        assert!(expanded[4].contains("   [ ] inc methods"), "{expanded:?}");
+        assert!(expanded[6].contains("   [ ] inc structs"), "{expanded:?}");
         assert!(
             !expanded.iter().any(|r| r.contains("2[")),
             "nothing numbered 2: {expanded:?}"

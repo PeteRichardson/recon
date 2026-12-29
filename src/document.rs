@@ -1395,6 +1395,12 @@ mod tests {
         code_items_of(crate::syntax::Kind::Function)
     }
 
+    /// The `methods` code filter alone: the `fn` of `OUTLINE` is in an
+    /// impl, so it is a method (#769).
+    fn methods() -> ActiveFilters {
+        code_items_of(crate::syntax::Kind::Method)
+    }
+
     /// The code filter for `kind` alone.
     fn code_items_of(kind: crate::syntax::Kind) -> ActiveFilters {
         let mut filters = ActiveFilters::new();
@@ -1419,7 +1425,7 @@ mod tests {
     /// neighbor line: hide mode keeps it, and it is not interesting.
     #[test]
     fn a_code_filter_keeps_the_end_line_of_each_match() {
-        let document = outline(&functions());
+        let document = outline(&methods());
         assert_eq!(
             document.verdicts(),
             [
@@ -1463,7 +1469,7 @@ mod tests {
     /// neighbor line.
     #[test]
     fn an_exclude_filter_removes_an_end_line() {
-        let mut filters = functions();
+        let mut filters = methods();
         filters.add_excluding("^    }$").expect("valid");
         let document = outline(&filters);
         assert_eq!(document.verdicts()[3], Verdict::Excluded);
@@ -1849,7 +1855,7 @@ mod tests {
     /// neighbor line, as `evaluate` makes it.
     #[test]
     fn a_pass_in_blocks_keeps_an_end_line_in_a_later_block() {
-        let filters = functions();
+        let filters = methods();
         let lines = Lines::from(OUTLINE.to_vec());
         let mut whole = Document::for_file(Path::new("t.rs"), lines.clone());
         whole.evaluate(&filters);
@@ -1942,7 +1948,7 @@ mod tests {
     /// end line, not the gap to the next visible line.
     #[test]
     fn a_reveal_on_a_start_line_shows_the_extent() {
-        let mut document = outline(&functions());
+        let mut document = outline(&methods());
         assert_eq!(document.reveal(1), Some(1..4));
         assert_eq!(document.visible(), &[1, 2, 3]);
     }
@@ -1951,7 +1957,7 @@ mod tests {
     /// with the cursor on the start line.
     #[test]
     fn a_reveal_on_an_end_line_shows_the_extent() {
-        let mut document = outline(&functions());
+        let mut document = outline(&methods());
         assert_eq!(document.reveal(3), Some(1..4));
         assert_eq!(document.visible(), &[1, 2, 3]);
         assert_eq!(document.close_reveal(3), Some(1));
@@ -1968,7 +1974,7 @@ mod tests {
             "    func save()",
             "}",
         ];
-        let filters = code_items_of(crate::syntax::Kind::Function);
+        let filters = code_items_of(crate::syntax::Kind::Method);
         let mut document = hidden_file("t.swift", lines, &filters);
         assert_eq!(document.visible(), &[1, 3]);
         assert_eq!(document.reveal(1), Some(1..3));

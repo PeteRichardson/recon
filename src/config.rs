@@ -4085,9 +4085,33 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "\"nope\" is not a profile or a named filter of set \"code\"; \
-             profiles: typedefs; named filters: functions, classes, structs, enums, types, \
-             traits, modules, impls, constants, macros, sections"
+             profiles: typedefs; named filters: functions, methods, classes, structs, enums, \
+             types, interfaces, modules, impls, constants, macros, sections"
         );
+    }
+
+    /// #769 named two built-in filters: `methods` is new, and `traits` is
+    /// now `interfaces`. `--set` takes the new names and refuses the old one.
+    #[test]
+    fn check_sets_takes_the_built_in_filter_names_of_769() {
+        let sets = [crate::filter::test_support::builtin_with_profiles(
+            false,
+            &[],
+        )];
+        let check = |spec: &str| {
+            Config {
+                set: vec![spec.to_string()],
+                ..Config::default()
+            }
+            .check_sets(&sets)
+        };
+        assert!(check("code:methods,interfaces").is_ok());
+        let message = check("code:traits").expect_err("refused").to_string();
+        assert!(
+            message.starts_with("\"traits\" is not a profile or a named filter of set \"code\""),
+            "{message}"
+        );
+        assert!(message.contains("interfaces"), "{message}");
     }
 
     /// The built-in set is listed apart from the file's own: the message

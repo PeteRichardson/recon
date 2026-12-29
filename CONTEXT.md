@@ -188,11 +188,23 @@ filter keeps it; a filter at the default omits it from the saved form.
 _Avoid_: context (that is a *Sense*), `-A`/`-B`/`-C` (those are grep's names)
 
 **Code item**:
-One function, class, struct, enum, type, trait, module, impl, constant, macro
-or section in a source file, as the syntax grammar finds it: one of
-syntect's code items (its "definitions"). A *Code filter* selects one kind of them.
+One function, method, class, struct, enum, type, interface, module, impl,
+constant, macro or section in a source file, as the syntax grammar finds it:
+one of syntect's code items (its "definitions"). A *Code filter* selects one
+kind of them.
 _Avoid_: definition (that is a code item that a name names, see *Definition*),
 syntax definition, code definition, symbol
+
+**Method**:
+A function whose nearest enclosing code item is a class, struct, enum, impl
+or *Interface*. A function inside a function or a module is a function, not a
+method.
+_Avoid_: member function
+
+**Interface** (a kind of code item):
+A trait, an interface or a protocol: one concept with a different name in
+each language.
+_Avoid_: trait, protocol (the Rust and Swift names)
 
 **Code filter**:
 A filter in the built-in `code` set that matches the lines that start
@@ -202,8 +214,8 @@ _Avoid_: outline filter, symbol filter
 
 **Extent** (of a code item):
 The lines of one code item, from the line that starts it to its *end line*.
-A code item with no body, such as a function signature in a trait, has no
-extent.
+A code item with no body, such as a method signature in an interface, has
+no extent.
 _Avoid_: span, scope (that is the grammar's word), body
 
 **Definition** (of a name):

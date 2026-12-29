@@ -686,21 +686,24 @@ impl Highlighter {
 
 /// A kind of code item a source line can start.
 ///
-/// The four kinds every bundled grammar has some notion of. Traits, impls,
-/// modules and typedefs are real too and are left for a later row each; the
-/// scope table and keyword map below are the only two places a kind is
-/// described, so adding one is two lines.
+/// The scope table and keyword map below describe each kind but `Method`,
+/// which [`mark_methods`] finds from the extents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     Function,
+    /// A function whose innermost code item is a class, a struct, an enum,
+    /// an impl or an interface (#769). No grammar scope says so: the
+    /// extents do, after the parse, in [`mark_methods`].
+    Method,
     Class,
     Struct,
     Enum,
     /// Type aliases, typedefs, Go `type` declarations, TypeScript types.
     Type,
-    /// Traits, interfaces and protocols: one concept to a reader, three
-    /// names across languages (#141).
-    Trait,
+    /// Interfaces, traits and protocols: one concept to a reader, three
+    /// names across languages (#141). Called `traits` before #769, which
+    /// took tree-sitter's name for it.
+    Interface,
     /// Modules, namespaces and packages.
     Module,
     /// Rust `impl` blocks and Swift extensions.
@@ -713,13 +716,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Function,
+        Self::Method,
         Self::Class,
         Self::Struct,
         Self::Enum,
         Self::Type,
-        Self::Trait,
+        Self::Interface,
         Self::Module,
         Self::Impl,
         Self::Constant,
@@ -736,11 +740,12 @@ impl Kind {
     fn scopes(self) -> &'static [&'static str] {
         match self {
             Self::Function => &["entity.name.function"],
+            Self::Method => &[],
             Self::Class => &["entity.name.class"],
             Self::Struct => &["entity.name.struct"],
             Self::Enum => &["entity.name.enum"],
             Self::Type => &["entity.name.type"],
-            Self::Trait => &[
+            Self::Interface => &[
                 "entity.name.trait",
                 "entity.name.interface",
                 "entity.name.protocol",
@@ -767,11 +772,12 @@ impl Kind {
     fn keywords(self) -> &'static [&'static str] {
         match self {
             Self::Function => &["fn", "func", "def", "fun", "init", "deinit", "subscript"],
+            Self::Method => &[],
             Self::Class => &["class"],
             Self::Struct => &["struct"],
             Self::Enum => &["enum"],
             Self::Type => &["type", "typealias", "typedef"],
-            Self::Trait => &["trait", "interface", "protocol"],
+            Self::Interface => &["trait", "interface", "protocol"],
             Self::Module => &["mod", "namespace", "package"],
             Self::Impl => &["impl", "extension"],
             // `const` only: C's `static` is storage too and is not a
@@ -792,11 +798,12 @@ impl Kind {
     pub fn plural(self) -> &'static str {
         match self {
             Self::Function => "functions",
+            Self::Method => "methods",
             Self::Class => "classes",
             Self::Struct => "structs",
             Self::Enum => "enums",
             Self::Type => "types",
-            Self::Trait => "traits",
+            Self::Interface => "interfaces",
             Self::Module => "modules",
             Self::Impl => "impls",
             Self::Constant => "constants",
@@ -811,11 +818,12 @@ impl Kind {
     pub fn singular(self) -> &'static str {
         match self {
             Self::Function => "function",
+            Self::Method => "method",
             Self::Class => "class",
             Self::Struct => "struct",
             Self::Enum => "enum",
             Self::Type => "type",
-            Self::Trait => "trait",
+            Self::Interface => "interface",
             Self::Module => "module",
             Self::Impl => "impl",
             Self::Constant => "constant",
@@ -846,7 +854,7 @@ impl KindSet {
     pub(crate) const EMPTY: Self = Self(0);
 
     /// One bit per kind, in `Kind::ALL` order. `u16` holds sixteen kinds;
-    /// there are eleven.
+    /// there are twelve.
     fn bit(kind: Kind) -> u16 {
         let position = Kind::ALL
             .iter()
@@ -1231,7 +1239,7 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
         .into_iter()
         .filter(|&kind| named.iter().any(|set| set.contains(kind)))
         .collect();
-    let kinds: Vec<KindSet> = named
+    let mut kinds: Vec<KindSet> = named
         .into_iter()
         .zip(keyworded)
         .map(|(mut kinds, fallback)| {
@@ -1253,17 +1261,65 @@ pub(crate) fn code_items(path: &Path, lines: &Lines) -> Option<CodeItems> {
     }
     // The word after a keyword names a code item only where the fallback
     // made it one.
-    let names = names
+    let mut names: Vec<Name> = names
         .into_iter()
         .filter(|(name, by_keyword)| !by_keyword || !seen_named.contains(&name.kind))
         .map(|(name, _)| name)
         .collect();
+    mark_methods(&mut kinds, &extents, &mut names);
     Some(CodeItems {
         kinds,
         extents,
         keeps_end_lines: !indented,
         names,
     })
+}
+
+/// The kinds whose functions are methods (#769).
+const METHOD_HOLDERS: [Kind; 5] = [
+    Kind::Class,
+    Kind::Struct,
+    Kind::Enum,
+    Kind::Impl,
+    Kind::Interface,
+];
+
+/// Make a method of each function whose innermost extent starts on a line
+/// that starts one of [`METHOD_HOLDERS`], in `kinds` and in `names`. A
+/// function in a function or in a module stays a function. So does one on
+/// the line of a code item with no extent, such as the `fn` of a one-line
+/// `trait Area { fn area(&self); }`: an extent holds only the lines after
+/// its first.
+fn mark_methods(kinds: &mut [KindSet], extents: &[Extent], names: &mut [Name]) {
+    let holders = KindSet::of(&METHOD_HOLDERS);
+    let mut by_start = extents.to_vec();
+    by_start.sort_by_key(|extent| (extent.start, std::cmp::Reverse(extent.end)));
+    let mut by_start = by_start.into_iter().peekable();
+    // The extents that hold the current row, innermost last.
+    let mut holding: Vec<Extent> = Vec::new();
+    for row in 0..kinds.len() {
+        while holding.last().is_some_and(|extent| extent.end < row) {
+            holding.pop();
+        }
+        if kinds[row].contains(Kind::Function)
+            && holding
+                .last()
+                .is_some_and(|extent| kinds[extent.start].intersects(holders))
+        {
+            kinds[row].remove(Kind::Function);
+            kinds[row].insert(Kind::Method);
+        }
+        while let Some(extent) = by_start.next_if(|extent| extent.start == row) {
+            holding.push(extent);
+        }
+    }
+    // No grammar scope or keyword gives `Method`: a row has it only
+    // from the loop above.
+    for name in names {
+        if name.kind == Kind::Function && kinds[name.row].contains(Kind::Method) {
+            name.kind = Kind::Method;
+        }
+    }
 }
 
 /// Whether `line` opens an ATX heading as `CommonMark` reads it: up to 3
@@ -1493,10 +1549,12 @@ impl Point {
 ";
 
     /// Functions, structs and enums by their `entity.name.*` scopes; a
-    /// method inside an impl counts; a closure binding does not.
+    /// function inside an impl is a method (#769); a closure binding is
+    /// neither.
     #[test]
     fn rust_code_items_by_scope() {
-        assert_eq!(rows_of(Kind::Function, "a.rs", RUST), vec![0, 4]);
+        assert_eq!(rows_of(Kind::Function, "a.rs", RUST), vec![0]);
+        assert_eq!(rows_of(Kind::Method, "a.rs", RUST), vec![4]);
         assert_eq!(rows_of(Kind::Struct, "a.rs", RUST), vec![1]);
         assert_eq!(rows_of(Kind::Enum, "a.rs", RUST), vec![2]);
         assert_eq!(rows_of(Kind::Class, "a.rs", RUST), Vec::<usize>::new());
@@ -1514,7 +1572,8 @@ async def main():
     #[test]
     fn python_code_items_by_scope() {
         assert_eq!(rows_of(Kind::Class, "a.py", PYTHON), vec![0]);
-        assert_eq!(rows_of(Kind::Function, "a.py", PYTHON), vec![1, 4]);
+        assert_eq!(rows_of(Kind::Function, "a.py", PYTHON), vec![4]);
+        assert_eq!(rows_of(Kind::Method, "a.py", PYTHON), vec![1]);
         assert_eq!(rows_of(Kind::Struct, "a.py", PYTHON), Vec::<usize>::new());
     }
 
@@ -1549,7 +1608,8 @@ func topLevel() {}
     #[test]
     fn swift_code_items_by_keyword_fallback() {
         assert_eq!(rows_of(Kind::Class, "a.swift", SWIFT), vec![0]);
-        assert_eq!(rows_of(Kind::Function, "a.swift", SWIFT), vec![1, 2, 6]);
+        assert_eq!(rows_of(Kind::Function, "a.swift", SWIFT), vec![6]);
+        assert_eq!(rows_of(Kind::Method, "a.swift", SWIFT), vec![1, 2]);
         assert_eq!(rows_of(Kind::Struct, "a.swift", SWIFT), vec![4]);
         assert_eq!(rows_of(Kind::Enum, "a.swift", SWIFT), vec![5]);
     }
@@ -1570,11 +1630,11 @@ final class Store {
 
     /// The grammar scopes `init`, `deinit` and `subscript` as
     /// `keyword.declaration`, not `storage.type` (#758). They are functions
-    /// all the same.
+    /// all the same, and in a class they are methods (#769).
     #[test]
-    fn swift_initializers_and_subscripts_are_functions() {
+    fn swift_initializers_and_subscripts_are_methods() {
         assert_eq!(
-            rows_of(Kind::Function, "a.swift", SWIFT_MEMBERS),
+            rows_of(Kind::Method, "a.swift", SWIFT_MEMBERS),
             vec![1, 4, 7]
         );
         assert_eq!(
@@ -1598,19 +1658,19 @@ final class View: NSView {
     convenience init(bundle: Bundle) { self.init(info: [:]) }
 }
 ";
-        assert_eq!(rows_of(Kind::Function, "a.swift", text), vec![1, 6]);
+        assert_eq!(rows_of(Kind::Method, "a.swift", text), vec![1, 6]);
         assert_eq!(
             names_of("a.swift", text),
             named(&[
                 (0, Kind::Class, "View"),
-                (1, Kind::Function, "init"),
-                (6, Kind::Function, "init"),
+                (1, Kind::Method, "init"),
+                (6, Kind::Method, "init"),
             ])
         );
     }
 
     /// The example in #758: a closure and a one-line `if` in a body, then an
-    /// initializer, a deinitializer and a subscript. `functions` keeps rows
+    /// initializer, a deinitializer and a subscript. `methods` keeps rows
     /// 4, 11, 13, 17, 19, 22, 24, 26, 28, 30, 32 and 34, counted from 1.
     #[test]
     fn the_swift_example_in_758_ends_each_function_on_its_brace() {
@@ -1652,7 +1712,7 @@ final class Store {
 }
 ";
         assert_eq!(
-            rows_of(Kind::Function, "demo.swift", text),
+            rows_of(Kind::Method, "demo.swift", text),
             vec![3, 12, 18, 23, 27, 31]
         );
         assert_eq!(
@@ -1700,7 +1760,7 @@ final class Store {
                 (1, Kind::Struct, "Point"),
                 (2, Kind::Enum, "Shape"),
                 (3, Kind::Impl, "Point"),
-                (4, Kind::Function, "method"),
+                (4, Kind::Method, "method"),
             ])
         );
     }
@@ -1711,7 +1771,7 @@ final class Store {
             names_of("a.py", PYTHON),
             named(&[
                 (0, Kind::Class, "Canvas"),
-                (1, Kind::Function, "draw"),
+                (1, Kind::Method, "draw"),
                 (4, Kind::Function, "main"),
             ])
         );
@@ -1750,7 +1810,7 @@ int count();
             named(&[
                 (2, Kind::Module, "store"),
                 (4, Kind::Class, "Db"),
-                (6, Kind::Function, "open"),
+                (6, Kind::Method, "open"),
                 (9, Kind::Function, "count"),
             ])
         );
@@ -1764,8 +1824,8 @@ int count();
             names_of("a.swift", SWIFT),
             named(&[
                 (0, Kind::Class, "Canvas"),
-                (1, Kind::Function, "draw"),
-                (2, Kind::Function, "make"),
+                (1, Kind::Method, "draw"),
+                (2, Kind::Method, "make"),
                 (4, Kind::Struct, "Point"),
                 (5, Kind::Enum, "Shape"),
                 (6, Kind::Function, "topLevel"),
@@ -1781,9 +1841,9 @@ int count();
             names_of("a.swift", SWIFT_MEMBERS),
             named(&[
                 (0, Kind::Class, "Store"),
-                (1, Kind::Function, "init"),
-                (4, Kind::Function, "deinit"),
-                (7, Kind::Function, "subscript"),
+                (1, Kind::Method, "init"),
+                (4, Kind::Method, "deinit"),
+                (7, Kind::Method, "subscript"),
             ])
         );
     }
@@ -1796,10 +1856,10 @@ int count();
             names_of("b.rs", RUST_MORE),
             named(&[
                 (0, Kind::Type, "Alias"),
-                (1, Kind::Trait, "Area"),
+                (1, Kind::Interface, "Area"),
                 (1, Kind::Function, "area"),
                 (2, Kind::Impl, "Point"),
-                (3, Kind::Function, "area"),
+                (3, Kind::Method, "area"),
                 (5, Kind::Module, "inner"),
                 (6, Kind::Constant, "LIMIT"),
                 (7, Kind::Macro, "say"),
@@ -1808,7 +1868,7 @@ int count();
         assert_eq!(
             names_of("b.swift", SWIFT_MORE),
             named(&[
-                (0, Kind::Trait, "Drawable"),
+                (0, Kind::Interface, "Drawable"),
                 (0, Kind::Function, "draw"),
                 (1, Kind::Impl, "Canvas"),
                 (1, Kind::Function, "clear"),
@@ -1855,11 +1915,12 @@ class Canvas {
 struct
 Point {}
 ";
-        assert_eq!(rows_of(Kind::Function, "c.swift", text), vec![0, 2]);
+        assert_eq!(rows_of(Kind::Function, "c.swift", text), vec![0]);
+        assert_eq!(rows_of(Kind::Method, "c.swift", text), vec![2]);
         assert_eq!(rows_of(Kind::Struct, "c.swift", text), vec![4]);
         assert_eq!(
             names_of("c.swift", text),
-            named(&[(1, Kind::Class, "Canvas"), (2, Kind::Function, "shared")])
+            named(&[(1, Kind::Class, "Canvas"), (2, Kind::Method, "shared")])
         );
     }
 
@@ -1879,14 +1940,15 @@ macro_rules! say { () => {} }
     #[test]
     fn rust_types_traits_impls_modules_constants_and_macros() {
         assert_eq!(rows_of(Kind::Type, "b.rs", RUST_MORE), vec![0]);
-        assert_eq!(rows_of(Kind::Trait, "b.rs", RUST_MORE), vec![1]);
+        assert_eq!(rows_of(Kind::Interface, "b.rs", RUST_MORE), vec![1]);
         assert_eq!(rows_of(Kind::Impl, "b.rs", RUST_MORE), vec![2]);
         assert_eq!(rows_of(Kind::Module, "b.rs", RUST_MORE), vec![5]);
         assert_eq!(rows_of(Kind::Constant, "b.rs", RUST_MORE), vec![6]);
         assert_eq!(rows_of(Kind::Macro, "b.rs", RUST_MORE), vec![7]);
-        // The one-line trait starts a function too; the impl's method is a
-        // function and not an impl.
-        assert_eq!(rows_of(Kind::Function, "b.rs", RUST_MORE), vec![1, 3]);
+        // The one-line trait starts a function too: it has no extent to
+        // hold a method. The impl's function is a method and not an impl.
+        assert_eq!(rows_of(Kind::Function, "b.rs", RUST_MORE), vec![1]);
+        assert_eq!(rows_of(Kind::Method, "b.rs", RUST_MORE), vec![3]);
     }
 
     const GO: &str = "\
@@ -1905,7 +1967,7 @@ func main() {}
     fn go_types_cover_struct_and_interface_declarations() {
         assert_eq!(rows_of(Kind::Type, "a.go", GO), vec![1, 2]);
         assert_eq!(rows_of(Kind::Struct, "a.go", GO), vec![1]);
-        assert_eq!(rows_of(Kind::Trait, "a.go", GO), vec![2]);
+        assert_eq!(rows_of(Kind::Interface, "a.go", GO), vec![2]);
         let rows = rows_of(Kind::Module, "a.go", GO);
         assert!(rows.is_empty(), "{rows:?}");
         assert_eq!(rows_of(Kind::Constant, "a.go", GO), vec![3]);
@@ -1924,10 +1986,120 @@ struct Point {}
     /// Swift names nothing, so each of these rides the keyword fallback.
     #[test]
     fn swift_protocols_extensions_and_typealiases_by_keyword() {
-        assert_eq!(rows_of(Kind::Trait, "b.swift", SWIFT_MORE), vec![0]);
+        assert_eq!(rows_of(Kind::Interface, "b.swift", SWIFT_MORE), vec![0]);
         assert_eq!(rows_of(Kind::Impl, "b.swift", SWIFT_MORE), vec![1]);
         assert_eq!(rows_of(Kind::Type, "b.swift", SWIFT_MORE), vec![2]);
         assert_eq!(rows_of(Kind::Struct, "b.swift", SWIFT_MORE), vec![3]);
+    }
+
+    // ---- methods (#769) ---------------------------------------------------
+
+    /// A function whose innermost code item is an impl is a method. A free
+    /// function stays a function, and so does a function in a method: its
+    /// innermost code item is a function.
+    #[test]
+    fn a_function_in_an_impl_is_a_method() {
+        let text = "\
+pub fn top() {}
+impl Point {
+    fn area(&self) -> f64 {
+        fn helper() {}
+        0.0
+    }
+}
+";
+        assert_eq!(
+            names_of("a.rs", text),
+            named(&[
+                (0, Kind::Function, "top"),
+                (1, Kind::Impl, "Point"),
+                (2, Kind::Method, "area"),
+                (3, Kind::Function, "helper"),
+            ])
+        );
+        assert_eq!(rows_of(Kind::Method, "a.rs", text), vec![2]);
+        assert_eq!(rows_of(Kind::Function, "a.rs", text), vec![0, 3]);
+    }
+
+    /// The functions of a trait are methods, those with a body and those
+    /// without. On the line of a one-line trait, a function stays a
+    /// function: that trait has no extent to hold it.
+    #[test]
+    fn a_function_in_an_interface_is_a_method() {
+        let text = "\
+trait Area {
+    fn area(&self) -> f64;
+    fn name(&self) -> String {
+        String::new()
+    }
+}
+trait Small { fn size(&self) -> u8; }
+";
+        assert_eq!(
+            names_of("a.rs", text),
+            named(&[
+                (0, Kind::Interface, "Area"),
+                (1, Kind::Method, "area"),
+                (2, Kind::Method, "name"),
+                (6, Kind::Interface, "Small"),
+                (6, Kind::Function, "size"),
+            ])
+        );
+    }
+
+    /// Python's extents come from its indentation: a `def` in a class is a
+    /// method, and a `def` in that method is a function.
+    #[test]
+    fn a_python_def_in_a_class_is_a_method() {
+        let text = "\
+class Canvas:
+    def draw(self):
+        def inner():
+            pass
+        return inner
+
+def main():
+    pass
+";
+        assert_eq!(
+            names_of("a.py", text),
+            named(&[
+                (0, Kind::Class, "Canvas"),
+                (1, Kind::Method, "draw"),
+                (2, Kind::Function, "inner"),
+                (6, Kind::Function, "main"),
+            ])
+        );
+    }
+
+    /// Swift's extents come from its braces: a `func` in a class, a struct
+    /// or an extension is a method, and so are `init` and `subscript`.
+    #[test]
+    fn a_swift_func_in_a_type_is_a_method() {
+        let text = "\
+class Store {
+    init() {}
+    func load() {
+        func step() {}
+    }
+}
+extension Store {
+    subscript(i: Int) -> Int { i }
+}
+func main() {}
+";
+        assert_eq!(
+            names_of("a.swift", text),
+            named(&[
+                (0, Kind::Class, "Store"),
+                (1, Kind::Method, "init"),
+                (2, Kind::Method, "load"),
+                (3, Kind::Function, "step"),
+                (6, Kind::Impl, "Store"),
+                (7, Kind::Method, "subscript"),
+                (9, Kind::Function, "main"),
+            ])
+        );
     }
 
     // ---- extents (#610) ---------------------------------------------------

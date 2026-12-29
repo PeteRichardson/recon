@@ -301,3 +301,33 @@ fn d_reveals_a_hidden_definition_line_in_another_file() {
     assert_eq!(place(&app), (0, 7));
     assert_eq!(status(&app), Some("definition 1/1"));
 }
+
+/// A function in an impl is a method, and the picker says so (#769). The
+/// kind column is as wide as the longest kind word in the list.
+#[test]
+fn the_picker_shows_a_method_as_a_method() {
+    let root = project("definition_project_method");
+    put(
+        &root,
+        "src/main.rs",
+        "fn main() {\n    area();\n}\n\nfn area() {}\n",
+    );
+    put(
+        &root,
+        "src/shape.rs",
+        "impl Shape {\n    fn area(&self) {}\n}\n",
+    );
+    let mut app = indexed(&root, "src/main.rs");
+    cursor_to(&mut app, 1, 4);
+
+    key(&mut app, KeyCode::Char('D'));
+
+    let (rows, _) = list(&mut app, 2);
+    assert_eq!(
+        rows,
+        [
+            " function  src/main.rs:5   fn area() {}",
+            " method    src/shape.rs:2  fn area(&self) {}",
+        ]
+    );
+}
