@@ -1771,7 +1771,7 @@ AsciiDoc file, an outline from the same mechanism for free. A Markdown
 heading needs a space or a tab after its 1 to 6 `#` characters, as in
 CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
 heading. The filters are not regexes over the text. For a Rust, C, C++,
-Python or Go file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
+Python, Go, Java, JavaScript or TypeScript file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
 into a syntax tree, and the tree says which lines begin a code item. For the other
 languages, the same syntect grammar pass that colours the file says it
 (syntect calls these items "definitions"). So `fn` in a comment or a string
@@ -1831,12 +1831,62 @@ In Go, these are the rules:
   and each one in a function. In `const C, D = 5, 6`, `C` and `D` are two
   constants. The `const (` line is not one. A `var` is not a code item.
 
-A Rust, C, C++, Python or Go file over 10 MiB keeps the colour grammar's
-code items, because a syntax tree takes 17 to 50 times the size of the file
-in memory.
+In Java, a code item starts on the line of its name, not on the line of an
+annotation. These are the other rules:
+
+- `modules` holds the `package` line, and the `module` of a
+  `module-info.java` file. Each is named by its last part:
+  `package com.example.store` is `store`.
+- A class, a record and an enum are each only that kind, and an interface
+  and an `@interface` are only interfaces. A class in a method is a class.
+- Each method and each constructor is a method, also in an anonymous
+  class, and so is the compact constructor of a record and each element of
+  an `@interface`.
+- `constants` holds each `static final` field, and each field of an
+  interface. In `static final int A = 1, B = 2;`, `A` and `B` are two
+  constants. An enum constant is not a code item.
+
+In JavaScript and TypeScript, a code item starts on the line of its name,
+not on the line of a decorator. These are the other rules:
+
+- A function value with a name is a function at each level: in
+  `const add = (x, y) => x + y`, in `exports.load = function () {}` (the
+  function `load`), as a key of an object, such as `get: () => …`, and
+  `function wrap() {}` that is returned, in an array or passed to a
+  function. A function value of a function with a name is that one code
+  item: `var f = function g() {}` gives only `f`.
+- In a class, each method is a method, and so is a field with a function
+  value, such as `handle = () => {}`.
+- A class with a name in an expression, such as `new (class Mock {})`, is
+  a class. A class with no name in an expression is not a code item, but
+  its methods are methods.
+- `export default function () {}` and `export default class {}` are code
+  items with no name.
+- `constants` holds a `const` at file level with one name and a value,
+  also an `export const`. A `const` with a function value is only a
+  function. A `const` in a function, a `const` that destructures, a `let`
+  and a `var` are not constants.
+
+TypeScript and TSX have these rules too:
+
+- `interfaces` holds each `interface`, `types` each `type`, and `enums`
+  each `enum`. An `abstract class` is a class.
+- `modules` holds each `namespace` and each `declare module`:
+  `namespace A.B` is `B`, and `declare module "store"` is `store`.
+  `declare global` is not a code item. A `const` at the top level of a
+  namespace is a constant.
+- In an interface, a method signature and a property with a function type,
+  such as `run: (i: number) => void`, are methods. In a class, a method
+  signature and an `abstract` method are methods. In a type literal, they
+  are not code items.
+- An overload with no body and a `declare function` are not code items.
+
+A file over 10 MiB keeps the colour grammar's code items, also in a
+language that a parser reads, because a syntax tree takes 17 to 50 times
+the size of the file in memory.
 In each language, a line over 10,000 bytes starts no code item.
-Rust, Python, C, C++, Go, JavaScript and Swift are covered; a kind a language
-has no notion of simply matches nothing there.
+Rust, Python, C, C++, Go, Java, JavaScript, TypeScript and Swift are
+covered; a kind a language has no notion of simply matches nothing there.
 
 A code filter also keeps the *end line* of each code item it matches
 (usually its closing brace), so that hide mode reads as an outline:
@@ -1855,9 +1905,9 @@ default foreground, `n` and `N` step over it, `Ctrl-n` dims it, and an
 exclude filter still removes it. `--emit lines` writes it, and
 `--no-neighbors` leaves it out with the neighbor lines. A code item with
 no body, such as a function signature in a trait, has no end line. In Rust,
-C, C++ and Go the syntax tree gives the end line, after a signature on more than
-one line too, and a `const`, a `static` or a `#define` on more than one line
-has one. The colour grammar gives it in JavaScript and TypeScript. In Swift the
+C, C++, Go, Java, JavaScript and TypeScript the syntax tree gives the end
+line, after a signature on more than one line too, and a `const`, a `static`
+or a `#define` on more than one line has one. In Swift the
 braces give it, for each code item with a body, a `class` or an `init` too.
 Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
@@ -3728,8 +3778,8 @@ landing point. A block comment or raw string opened further back than that is
 coloured wrong until it closes — the same trade every editor makes on a jump.
 Lines over 10,000 bytes are left plain; a minified file on one line is not
 worth seconds of regex. The one whole-file parse is the code filters':
-enabling one parses the whole file once — a Rust, C, C++, Python or Go file
-with its tree-sitter parser, any other file with the grammar over every line — because a filter
+enabling one parses the whole file once — a file in a language that recon
+has a tree-sitter parser for with that parser, any other file with the grammar over every line — because a filter
 needs every line's answer at once — see *Code filters*.
 
 ---

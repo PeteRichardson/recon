@@ -88,6 +88,45 @@ static GO: LazyLock<Grammar> = LazyLock::new(|| {
     )
 });
 
+static JAVA: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_java::LANGUAGE.into(),
+        include_str!("queries/java.scm"),
+    )
+});
+
+/// JavaScript and TypeScript share most code items, so each query is the
+/// shared query and then its own.
+static JAVASCRIPT: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_javascript::LANGUAGE.into(),
+        concat!(
+            include_str!("queries/ecma.scm"),
+            include_str!("queries/javascript.scm")
+        ),
+    )
+});
+
+const TYPESCRIPT_QUERY: &str = concat!(
+    include_str!("queries/ecma.scm"),
+    include_str!("queries/typescript.scm")
+);
+
+static TYPESCRIPT: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        TYPESCRIPT_QUERY,
+    )
+});
+
+/// TSX is TypeScript that reads JSX too, with the same code items.
+static TSX: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_typescript::LANGUAGE_TSX.into(),
+        TYPESCRIPT_QUERY,
+    )
+});
+
 /// The detection map: the tree-sitter grammar for the syntect grammar
 /// named `syntax`, if recon has one.
 fn grammar(syntax: &str) -> Option<&'static Grammar> {
@@ -97,6 +136,12 @@ fn grammar(syntax: &str) -> Option<&'static Grammar> {
         "C++" => Some(&CPP),
         "Python" => Some(&PYTHON),
         "Go" => Some(&GO),
+        "Java" => Some(&JAVA),
+        // A `.js` file gets JavaScript (Babel), and a `bun` script plain
+        // JavaScript.
+        "JavaScript" | "JavaScript (Babel)" => Some(&JAVASCRIPT),
+        "TypeScript" => Some(&TYPESCRIPT),
+        "TypeScriptReact" => Some(&TSX),
         _ => None,
     }
 }
@@ -127,9 +172,10 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     let mut matches = cursor.matches(&grammar.query, tree.root_node(), text.as_bytes());
     // A pattern can match one node more than one time, as the C constant
     // pattern does once for each qualifier of `constexpr const`; the first
-    // match makes the item.
-    let mut items = Vec::new();
-    let mut by_node = HashMap::new();
+    // match makes the item. Two patterns can match one node too: a
+    // JavaScript `const` with a function value is only a function.
+    let mut items: Vec<Item<'_>> = Vec::new();
+    let mut by_node = HashMap::<usize, usize>::new();
     while let Some(found) = matches.next() {
         let mut item = None;
         let mut name = None;
@@ -141,14 +187,20 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
             }
         }
         let Some((kind, node)) = item else { continue };
-        if by_node.contains_key(&node.id())
-            || (kind == Kind::Constant && in_body(node))
-            || dead(node, text)
-        {
+        if (kind == Kind::Constant && in_body(node)) || dead(node, text) {
             continue;
         }
-        by_node.insert(node.id(), items.len());
-        items.push(Item { kind, node, name });
+        let item = Item { kind, node, name };
+        match by_node.get(&node.id()) {
+            Some(&at) if items[at].kind == Kind::Constant && kind != Kind::Constant => {
+                items[at] = item;
+            }
+            Some(_) => {}
+            None => {
+                by_node.insert(node.id(), items.len());
+                items.push(item);
+            }
+        }
     }
 
     let holders = KindSet::of(&METHOD_HOLDERS);
@@ -156,6 +208,17 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     let mut names = Vec::new();
     let mut extents = Vec::new();
     for item in &items {
+        // A function that is the value of a function or a method, as in
+        // JavaScript `var f = function g() {}`, is that one code item.
+        if item.kind == Kind::Function
+            && item
+                .node
+                .parent()
+                .and_then(|parent| by_node.get(&parent.id()))
+                .is_some_and(|&at| matches!(items[at].kind, Kind::Function | Kind::Method))
+        {
+            continue;
+        }
         let start = item.name.unwrap_or(item.node).start_position();
         if lines.line(start.row).len() > MAX_LINE_BYTES {
             continue;
@@ -219,8 +282,10 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
 /// `std::rc::Rc<T>`. A C declarator is named by the identifier in it:
 /// `handler` for `(*handler)(int)`. A C++ name is its last part: `open`
 /// for `Db<T>::open`, `b` for `namespace a::b`; `~Db` and `operator==` are
-/// names. Other names are their own identifier. `None` for a type with no
-/// one name, such as a tuple.
+/// names. A TypeScript `namespace a.b` is `b`. A name in quotes, a
+/// JavaScript key or a TypeScript `declare module "store"`, is its text
+/// with no quotes. Other names are their own identifier. `None` for a type
+/// with no one name, such as a tuple.
 fn head(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {
         node = match node.kind() {
@@ -237,6 +302,8 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
                 node.child_by_field_name("name")?
             }
             "nested_namespace_specifier" => node.named_children(&mut node.walk()).last()?,
+            "nested_identifier" => node.child_by_field_name("property")?,
+            "string" => node.named_child(0)?,
             "identifier"
             | "type_identifier"
             | "primitive_type"
@@ -246,7 +313,10 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
             | "package_identifier"
             | "destructor_name"
             | "operator_name"
-            | "operator_cast" => {
+            | "operator_cast"
+            | "property_identifier"
+            | "private_property_identifier"
+            | "string_fragment" => {
                 return Some(node);
             }
             _ => return None,

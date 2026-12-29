@@ -3289,6 +3289,488 @@ func one() {}
             assert_eq!(extents, vec![(2, 4), (6, 8), (9, 11), (12, 14)]);
             assert!(items.keeps_end_lines);
         }
+
+        /// A Java `package` is a module named by its last part. A class or a
+        /// record is a class, an interface or an annotation type an
+        /// interface, and an enum an enum: each only that kind. Each method
+        /// and constructor is a method, one with no body too, and one in an
+        /// anonymous class, which is no code item. A `static final` field
+        /// is a constant, as each field of an interface is, one for each
+        /// name. An enum constant is no code item. A code item starts on the
+        /// line of its name, not on the line of an annotation.
+        #[test]
+        fn java_code_items_have_their_kinds_names_and_starts() {
+            let items = parsed(
+                "Store.java",
+                "\
+package com.example.store;
+
+import java.util.List;
+
+@Deprecated
+public class Store<T> extends Base implements Runnable {
+    public static final int MAX = 1, MIN = 0;
+    private final String name;
+    static final Gson GSON =
+        new Gson();
+
+    @Override
+    public Store(String name) {
+        this.name = name;
+    }
+
+    public <R> R apply(T t) {
+        Runnable r = new Runnable() {
+            public void run() {}
+        };
+        return null;
+    }
+
+    interface Listener {
+        int LIMIT = 5;
+        void call();
+    }
+
+    enum Color {
+        RED, GREEN;
+        int code() { return 1; }
+    }
+
+    record Point(int x, int y) {
+        Point {
+            assert x > 0;
+        }
+    }
+
+    public @interface Marker {
+        String value() default \"\";
+    }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "store"),
+                    (5, Kind::Class, "Store"),
+                    (6, Kind::Constant, "MAX"),
+                    (6, Kind::Constant, "MIN"),
+                    (8, Kind::Constant, "GSON"),
+                    (12, Kind::Method, "Store"),
+                    (16, Kind::Method, "apply"),
+                    (18, Kind::Method, "run"),
+                    (23, Kind::Interface, "Listener"),
+                    (24, Kind::Constant, "LIMIT"),
+                    (25, Kind::Method, "call"),
+                    (28, Kind::Enum, "Color"),
+                    (30, Kind::Method, "code"),
+                    (33, Kind::Class, "Point"),
+                    (34, Kind::Method, "Point"),
+                    (39, Kind::Interface, "Marker"),
+                    (40, Kind::Method, "value"),
+                ])
+            );
+            assert_eq!(items.kinds[23], KindSet::of(&[Kind::Interface]));
+            assert_eq!(items.kinds[28], KindSet::of(&[Kind::Enum]));
+            assert_eq!(items.kinds[39], KindSet::of(&[Kind::Interface]));
+            for row in [4, 7, 11, 17, 29] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+        }
+
+        /// The module of a `module-info.java` file is a module, named by its
+        /// last part as a package is.
+        #[test]
+        fn a_java_module_declaration_is_a_module() {
+            let items = parsed(
+                "module-info.java",
+                "@Deprecated\nmodule com.example.store {\n  requires java.sql;\n}\n",
+            );
+            assert_eq!(names_in(&items), named(&[(1, Kind::Module, "store")]));
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 3)]);
+        }
+
+        /// A Java extent goes from the line of its name to its last line:
+        /// the closing brace, which a code filter keeps, or the `;` of a
+        /// field over two lines. A one-line code item has no extent.
+        #[test]
+        fn java_code_items_end_on_their_last_line() {
+            let items = parsed(
+                "Store.java",
+                "\
+/** A store. */
+@Deprecated
+class Store {
+    static final Gson GSON =
+        new Gson();
+
+    @Override
+    void close() {
+        open = false;
+    }
+    void one() {}
+}
+",
+            );
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(3, 4), (7, 9), (2, 11)]);
+            assert!(items.keeps_end_lines);
+        }
+
+        /// A JavaScript function, and an arrow or function value with a name,
+        /// is a function at each level: in a `const`, `let` or `var`, an
+        /// assignment to a name or a member, or a key of an object. A named
+        /// function passed as an argument is one too. In a class, each is a
+        /// method, a field with a function value too, also in an anonymous
+        /// class, which is no code item. A `const` at file level with one
+        /// name and a value that is no function is a constant; a local one,
+        /// or a destructure, is not. A default export with no name is an
+        /// unnamed code item.
+        #[test]
+        fn javascript_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "a.js",
+                "\
+const MAX = 10;
+export const VERSION = \"1\";
+const { a, b } = require(\"x\");
+let state = 0;
+const add = (x, y) => x + y;
+export const sub = function (x) { return x; };
+var old = function named() {};
+function* gen() {}
+async function load() {
+  const local = 1;
+  const inner = () => {};
+}
+export default function () {}
+class Shape extends Base {
+  #count = 0;
+  static create() {}
+  get area() { return 1; }
+  #handle = () => {};
+  constructor() { super(); }
+}
+module.exports.parse = function parse() {};
+obj.run = async () => {};
+done = () => {};
+const api = {
+  get: (u) => u,
+  post: function () {},
+  put() {},
+  \"del\": () => {},
+};
+app.use(function logger() {});
+window.X = class extends Y { go() {} };
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Constant, "MAX"),
+                    (1, Kind::Constant, "VERSION"),
+                    (4, Kind::Function, "add"),
+                    (5, Kind::Function, "sub"),
+                    (6, Kind::Function, "old"),
+                    (7, Kind::Function, "gen"),
+                    (8, Kind::Function, "load"),
+                    (10, Kind::Function, "inner"),
+                    (13, Kind::Class, "Shape"),
+                    (15, Kind::Method, "create"),
+                    (16, Kind::Method, "area"),
+                    (17, Kind::Method, "#handle"),
+                    (18, Kind::Method, "constructor"),
+                    (20, Kind::Function, "parse"),
+                    (21, Kind::Function, "run"),
+                    (22, Kind::Function, "done"),
+                    (23, Kind::Constant, "api"),
+                    (24, Kind::Function, "get"),
+                    (25, Kind::Function, "post"),
+                    (26, Kind::Function, "put"),
+                    (27, Kind::Function, "del"),
+                    (29, Kind::Function, "logger"),
+                    (30, Kind::Method, "go"),
+                ])
+            );
+            assert_eq!(items.kinds[4], KindSet::of(&[Kind::Function]));
+            assert_eq!(items.kinds[12], KindSet::of(&[Kind::Function]));
+            assert_eq!(items.kinds[30], KindSet::of(&[Kind::Method]));
+            for row in [2, 3, 9, 14] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+        }
+
+        /// A JavaScript function or class value with a name of its own is a
+        /// code item where no pattern above names it: returned, in an array,
+        /// in an expression, or assigned to an index. As the value of a named
+        /// function it is only that function, but a class in a constant is
+        /// a class and the constant stays.
+        #[test]
+        fn a_javascript_value_with_its_own_name_is_a_code_item() {
+            let items = parsed(
+                "a.js",
+                "\
+function make() {
+  return function wrap() {};
+}
+const steps = [
+  function first() {},
+];
+export default ok && function adapter() {};
+validators[type] = function validator() {};
+const req = new (class Mock extends Base {});
+var old = function named() {};
+const Shape = class Inner {};
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Function, "make"),
+                    (1, Kind::Function, "wrap"),
+                    (3, Kind::Constant, "steps"),
+                    (4, Kind::Function, "first"),
+                    (6, Kind::Function, "adapter"),
+                    (7, Kind::Function, "validator"),
+                    (8, Kind::Constant, "req"),
+                    (8, Kind::Class, "Mock"),
+                    (9, Kind::Function, "old"),
+                    (10, Kind::Constant, "Shape"),
+                    (10, Kind::Class, "Inner"),
+                ])
+            );
+        }
+
+        /// A JavaScript code item starts on the line of its name, not on the
+        /// line of a doc comment or a decorator, and its extent goes to its
+        /// last line, the closing brace, which a code filter keeps.
+        #[test]
+        fn javascript_code_items_end_on_their_last_line() {
+            let items = parsed(
+                "a.js",
+                "\
+/** Adds. */
+export function add(a, b) {
+  return a + b;
+}
+const handlers = {
+  open() {
+    return 1;
+  },
+};
+class Shape {
+  @bound
+  area() {
+    return 0;
+  }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Function, "add"),
+                    (4, Kind::Constant, "handlers"),
+                    (5, Kind::Function, "open"),
+                    (9, Kind::Class, "Shape"),
+                    (11, Kind::Method, "area"),
+                ])
+            );
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 3), (5, 7), (4, 8), (11, 13), (9, 14)]);
+            assert!(items.keeps_end_lines);
+        }
+
+        /// A script that starts with `#!/usr/bin/env bun` gets the plain
+        /// JavaScript grammar of syntect, not JavaScript (Babel), and the
+        /// same code items from the tree.
+        #[test]
+        fn a_bun_script_gets_the_javascript_tree() {
+            let items = parsed(
+                "serve",
+                "#!/usr/bin/env bun\nconst add = (x, y) => x + y;\n",
+            );
+            assert_eq!(names_in(&items), named(&[(1, Kind::Function, "add")]));
+            assert_eq!(items.kinds[1], KindSet::of(&[Kind::Function]));
+        }
+
+        /// TypeScript has each JavaScript code item, and its own: an
+        /// interface, a `type`, an `enum` and a namespace or module, each
+        /// only that kind. `namespace A.B` is named `B`, and `declare module
+        /// "store"` is named `store`; `declare global` is no code item. A
+        /// method with no body in an interface or a class is a method, but
+        /// an overload or a `declare` of a function is no code item, and
+        /// neither is a method of a type literal. A `const` with a value in
+        /// a namespace is a constant, and a `declare const` is not.
+        #[test]
+        fn typescript_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "a.ts",
+                "\
+import { z } from \"zod\";
+export interface Shape extends Base {
+  area(): number;
+  name: string;
+  new (x: number): Shape;
+}
+type ID = string | number;
+export type Pair<T> = [T, T];
+enum Color { Red, Green }
+export const enum Dir { Up }
+const LIMIT: number = 10;
+declare const VERSION: string;
+function parse(a: string): number;
+function parse(a: number): number;
+function parse(a: any): number { return 0; }
+declare function log(msg: string): void;
+export const make = <T,>(x: T): T => x;
+namespace App.Models {
+  export const MAX = 5;
+  const local = 1;
+  export function load() {}
+}
+declare module \"store\" {
+  export function open(): void;
+}
+declare global {
+  interface Window { app: App }
+}
+module Legacy {}
+@Component({})
+export abstract class View<T> implements Shape {
+  static readonly KIND = \"view\";
+  private count = 0;
+  abstract area(): number;
+  render(): void;
+  render(x?: number): void {}
+  handle = (e: Event): void => {};
+  get size(): number { return 1; }
+  constructor(private readonly id: ID) {}
+}
+type Handler = { on(e: Event): void };
+export default function () {}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Interface, "Shape"),
+                    (2, Kind::Method, "area"),
+                    (6, Kind::Type, "ID"),
+                    (7, Kind::Type, "Pair"),
+                    (8, Kind::Enum, "Color"),
+                    (9, Kind::Enum, "Dir"),
+                    (10, Kind::Constant, "LIMIT"),
+                    (14, Kind::Function, "parse"),
+                    (16, Kind::Function, "make"),
+                    (17, Kind::Module, "Models"),
+                    (18, Kind::Constant, "MAX"),
+                    (19, Kind::Constant, "local"),
+                    (20, Kind::Function, "load"),
+                    (22, Kind::Module, "store"),
+                    (26, Kind::Interface, "Window"),
+                    (28, Kind::Module, "Legacy"),
+                    (30, Kind::Class, "View"),
+                    (33, Kind::Method, "area"),
+                    (34, Kind::Method, "render"),
+                    (35, Kind::Method, "render"),
+                    (36, Kind::Method, "handle"),
+                    (37, Kind::Method, "size"),
+                    (38, Kind::Method, "constructor"),
+                    (40, Kind::Type, "Handler"),
+                ])
+            );
+            assert_eq!(items.kinds[1], KindSet::of(&[Kind::Interface]));
+            assert_eq!(items.kinds[8], KindSet::of(&[Kind::Enum]));
+            assert_eq!(items.kinds[16], KindSet::of(&[Kind::Function]));
+            assert_eq!(items.kinds[17], KindSet::of(&[Kind::Module]));
+            assert_eq!(items.kinds[41], KindSet::of(&[Kind::Function]));
+            for row in [3, 4, 11, 12, 13, 15, 23, 25, 29, 31, 32] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 5), (17, 21), (22, 24), (30, 39)]);
+            assert!(items.keeps_end_lines);
+        }
+
+        /// A property of an interface with a function type is a method, as a
+        /// method signature is. In a type literal or a class it is no code
+        /// item: there a method needs a signature or a function value.
+        #[test]
+        fn a_typescript_interface_property_of_a_function_type_is_a_method() {
+            let items = parsed(
+                "a.ts",
+                "\
+interface Scenario {
+  label: string;
+  run: (i: number) => void;
+  readonly done?: () => boolean;
+}
+type Graph = { count: () => number };
+class Job {
+  cb: () => void;
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Interface, "Scenario"),
+                    (2, Kind::Method, "run"),
+                    (3, Kind::Method, "done"),
+                    (5, Kind::Type, "Graph"),
+                    (6, Kind::Class, "Job"),
+                ])
+            );
+        }
+
+        /// A `.tsx` file gets the TSX tree, which reads JSX in TypeScript:
+        /// a component in a `const` is a function, and its extent goes to
+        /// its last line.
+        #[test]
+        fn tsx_code_items_have_their_kinds_and_end_lines() {
+            let items = parsed(
+                "a.tsx",
+                "\
+import React from \"react\";
+interface Props {
+  title: string;
+}
+export const Card = ({ title }: Props) => (
+  <div className=\"card\">{title}</div>
+);
+export function List<T>({ items }: { items: T[] }) {
+  const render = (item: T) => <li>{String(item)}</li>;
+  return <ul>{items.map(render)}</ul>;
+}
+export default class App extends React.Component<Props> {
+  state = { open: false };
+  toggle = () => this.setState({ open: true });
+  render() {
+    return <Card title=\"x\" />;
+  }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Interface, "Props"),
+                    (4, Kind::Function, "Card"),
+                    (7, Kind::Function, "List"),
+                    (8, Kind::Function, "render"),
+                    (11, Kind::Class, "App"),
+                    (13, Kind::Method, "toggle"),
+                    (14, Kind::Method, "render"),
+                ])
+            );
+            assert_eq!(items.kinds[4], KindSet::of(&[Kind::Function]));
+            assert!(items.kinds[12].is_empty());
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 3), (4, 6), (7, 10), (14, 16), (11, 17)]);
+            assert!(items.keeps_end_lines);
+        }
     }
 
     /// One line can start two kinds, and a `KindSet` says both.
