@@ -3037,6 +3037,258 @@ int count();
                 (0, Kind::Function, "MAX".to_owned())
             );
         }
+
+        /// A Python `def` or `async def` is a function, and a method in a
+        /// class. A `def` in a `def` stays a function. An assignment at
+        /// module level is a constant, and a named lambda a function. A code
+        /// item starts on the line of its `def` or `class`, not on the line
+        /// of a decorator.
+        #[test]
+        fn python_code_items_have_their_kinds_names_and_starts() {
+            let items = parsed(
+                "a.py",
+                "\
+LIMIT = 10
+square = lambda x: x * x
+def free():
+    def helper():
+        pass
+async def fetch():
+    pass
+@dataclass
+class Point:
+    @property
+    def x(self):
+        pass
+    async def load(self):
+        pass
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Constant, "LIMIT"),
+                    (1, Kind::Function, "square"),
+                    (2, Kind::Function, "free"),
+                    (3, Kind::Function, "helper"),
+                    (5, Kind::Function, "fetch"),
+                    (8, Kind::Class, "Point"),
+                    (10, Kind::Method, "x"),
+                    (12, Kind::Method, "load"),
+                ])
+            );
+            assert_eq!(items.kinds[1], KindSet::of(&[Kind::Function]));
+            assert!(items.kinds[7].is_empty() && items.kinds[9].is_empty());
+        }
+
+        /// Only an assignment to one name at module level, with a value, is a
+        /// Python constant: not one in a class, a `def` or an `if` block. A
+        /// named lambda is a code item at each level, as a `def` there is: a
+        /// method in a class, a function in a `def`.
+        #[test]
+        fn a_python_constant_is_at_module_level_and_a_lambda_at_each() {
+            let items = parsed(
+                "a.py",
+                "\
+import os
+NAMES: list[str] = [\"a\"]
+a, b = 1, 2
+os.environ[\"X\"] = \"1\"
+total: int
+x = y = 3
+class Shape:
+    sides = 4
+    area = lambda self: 0
+def make():
+    scale = 2
+    double = lambda v: v * scale
+    return double
+if __name__ == \"__main__\":
+    DEBUG = True
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Constant, "NAMES"),
+                    (5, Kind::Constant, "x"),
+                    (6, Kind::Class, "Shape"),
+                    (8, Kind::Method, "area"),
+                    (9, Kind::Function, "make"),
+                    (11, Kind::Function, "double"),
+                ])
+            );
+            for row in [2, 3, 4, 7, 10, 14] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+        }
+
+        /// A Python extent goes from the line of its `def`, `class` or name to
+        /// its last line, from the tree: a string at column 0 in a `def` does
+        /// not end it. Python has no line that closes a code item, so a code
+        /// filter keeps no end line (#612).
+        #[test]
+        fn python_extents_come_from_the_tree_and_keep_no_end_lines() {
+            let items = parsed(
+                "a.py",
+                "\
+class Point:
+    def x(self):
+        return 1
+
+    def y(self):
+        return 2
+def free(): pass
+def usage():
+    return \"\"\"
+usage: a.py
+\"\"\"
+LIMITS = [
+    1,
+]
+",
+            );
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(1, 2), (4, 5), (0, 5), (7, 10), (11, 13)]);
+            assert!(!items.keeps_end_lines);
+        }
+
+        /// A Go `package` is a module, a `func` a function, and one with a
+        /// receiver a method, as is a method of an interface. A `struct` or
+        /// `interface` type has only that kind; any other type, or an alias,
+        /// is a type, also in a `type (…)` block. A `var`, and the function
+        /// literal it holds, is no code item.
+        #[test]
+        fn go_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "a.go",
+                "\
+package store
+
+import \"fmt\"
+
+func Open(path string) error { return nil }
+func (d *Db) Close() error { return nil }
+func Map[T any](xs []T) []T { return xs }
+type Db struct {
+	path string
+}
+type Shape interface {
+	Area() float64
+}
+type ID int
+type Alias = string
+type (
+	Pair struct{ a, b int }
+	Name string
+)
+var cache = map[string]int{}
+var handler = func() {}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "store"),
+                    (4, Kind::Function, "Open"),
+                    (5, Kind::Method, "Close"),
+                    (6, Kind::Function, "Map"),
+                    (7, Kind::Struct, "Db"),
+                    (10, Kind::Interface, "Shape"),
+                    (11, Kind::Method, "Area"),
+                    (13, Kind::Type, "ID"),
+                    (14, Kind::Type, "Alias"),
+                    (16, Kind::Struct, "Pair"),
+                    (17, Kind::Type, "Name"),
+                ])
+            );
+            assert_eq!(items.kinds[7], KindSet::of(&[Kind::Struct]));
+            assert_eq!(items.kinds[10], KindSet::of(&[Kind::Interface]));
+            assert!(items.kinds[19].is_empty() && items.kinds[20].is_empty());
+        }
+
+        /// Each Go constant is a code item with its name, on its own line:
+        /// one in a `const (…)` block too, and each name of `C, D = 5, 6`.
+        /// The line of `const (` starts none. A constant in a `func` is one
+        /// too, as the syntect scan finds it.
+        #[test]
+        fn each_go_constant_is_a_code_item() {
+            let items = parsed(
+                "a.go",
+                "\
+package store
+
+const Limit = 10
+const (
+	Small = iota
+	Large
+	C, D = 5, 6
+)
+func run() {
+	const local = 1
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "store"),
+                    (2, Kind::Constant, "Limit"),
+                    (4, Kind::Constant, "Small"),
+                    (5, Kind::Constant, "Large"),
+                    (6, Kind::Constant, "C"),
+                    (6, Kind::Constant, "D"),
+                    (8, Kind::Function, "run"),
+                    (9, Kind::Constant, "local"),
+                ])
+            );
+            assert!(items.kinds[3].is_empty());
+        }
+
+        /// A Go code item starts on the line of its name, not on the line of
+        /// its doc comment, and its extent goes to its last line: the closing
+        /// brace, which a code filter keeps, or the end of a raw string. A
+        /// one-line code item has no extent.
+        #[test]
+        fn go_code_items_end_on_their_last_line() {
+            let items = parsed(
+                "a.go",
+                "\
+package store
+
+type Db struct {
+	path string
+}
+// Close closes the store.
+func (d *Db) Close() error {
+	return nil
+}
+const usage = `
+usage: a.go
+`
+type Shape interface {
+	Area() float64
+}
+func one() {}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Module, "store"),
+                    (2, Kind::Struct, "Db"),
+                    (6, Kind::Method, "Close"),
+                    (9, Kind::Constant, "usage"),
+                    (12, Kind::Interface, "Shape"),
+                    (13, Kind::Method, "Area"),
+                    (15, Kind::Function, "one"),
+                ])
+            );
+            assert!(items.kinds[5].is_empty());
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(2, 4), (6, 8), (9, 11), (12, 14)]);
+            assert!(items.keeps_end_lines);
+        }
     }
 
     /// One line can start two kinds, and a `KindSet` says both.

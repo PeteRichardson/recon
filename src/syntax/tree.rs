@@ -17,6 +17,9 @@ struct Grammar {
     kinds: Vec<Option<Kind>>,
     /// The index of `@name`.
     name: u32,
+    /// Whether the last line of a code item closes it, as a brace does: see
+    /// [`CodeItems::keeps_end_lines`].
+    keeps_end_lines: bool,
 }
 
 impl Grammar {
@@ -39,6 +42,7 @@ impl Grammar {
             query,
             kinds,
             name,
+            keeps_end_lines: true,
         }
     }
 }
@@ -68,6 +72,22 @@ static CPP: LazyLock<Grammar> = LazyLock::new(|| {
     )
 });
 
+static PYTHON: LazyLock<Grammar> = LazyLock::new(|| Grammar {
+    // No line closes a Python code item.
+    keeps_end_lines: false,
+    ..Grammar::new(
+        tree_sitter_python::LANGUAGE.into(),
+        include_str!("queries/python.scm"),
+    )
+});
+
+static GO: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_go::LANGUAGE.into(),
+        include_str!("queries/go.scm"),
+    )
+});
+
 /// The detection map: the tree-sitter grammar for the syntect grammar
 /// named `syntax`, if recon has one.
 fn grammar(syntax: &str) -> Option<&'static Grammar> {
@@ -75,6 +95,8 @@ fn grammar(syntax: &str) -> Option<&'static Grammar> {
         "Rust" => Some(&RUST),
         "C" => Some(&C),
         "C++" => Some(&CPP),
+        "Python" => Some(&PYTHON),
+        "Go" => Some(&GO),
         _ => None,
     }
 }
@@ -188,7 +210,7 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     Some(CodeItems {
         kinds,
         extents,
-        keeps_end_lines: true,
+        keeps_end_lines: grammar.keeps_end_lines,
         names: names.into_iter().map(|(_, name)| name).collect(),
     })
 }
@@ -221,6 +243,7 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
             | "metavariable"
             | "field_identifier"
             | "namespace_identifier"
+            | "package_identifier"
             | "destructor_name"
             | "operator_name"
             | "operator_cast" => {

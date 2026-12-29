@@ -34,7 +34,8 @@ gives a syntax tree, so each code item has an exact start, end and parent.
   stock `tags.scm`. Each capture is the singular of a code-item kind, and
   `@name` is the item's name. The stock queries miss items that recon
   finds (Rust `impl`, `const` and trait method signatures, C `#define`, C++
-  `namespace`) and tag some items two times. A function is a method by
+  `namespace`, a Python `lambda` with a name, Go interface methods and type
+  aliases) and tag some items two times. A function is a method by
   where it is in the tree — its nearest enclosing code item is a class,
   struct, enum, impl or interface — or by a qualified name such as
   `Db::open`, not by the query.

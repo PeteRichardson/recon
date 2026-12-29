@@ -1770,8 +1770,8 @@ blocks and Swift extensions; `sections` is the headings of a Markdown or
 AsciiDoc file, an outline from the same mechanism for free. A Markdown
 heading needs a space or a tab after its 1 to 6 `#` characters, as in
 CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
-heading. The filters are not regexes over the text. For a Rust, C or C++
-file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
+heading. The filters are not regexes over the text. For a Rust, C, C++,
+Python or Go file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
 into a syntax tree, and the tree says which lines begin a code item. For the other
 languages, the same syntect grammar pass that colours the file says it
 (syntect calls these items "definitions"). So `fn` in a comment or a string
@@ -1806,8 +1806,34 @@ other rules:
   `1`: `#if (0)`, `#if FOO && 0` and `#ifdef` are live code.
 - An Objective-C `.h` file keeps the colour grammar's code items.
 
-A Rust, C or C++ file over 10 MiB keeps the colour grammar's code items,
-because a syntax tree takes 17 to 50 times the size of the file in memory.
+In Python, a code item starts on the line of its name, not on the line of a
+decorator. These are the other rules:
+
+- A `def` is a function, and a `def` in a class is a method. A `def` in a
+  `def` is a function.
+- A `lambda` with a name, such as `square = lambda x: x * x`, is a function
+  at each level, and a method in a class. It is not a constant.
+- `constants` holds an assignment to one name at module level, such as
+  `LIMIT = 10` or `NAMES: list[str] = []`. An assignment in a class or a
+  function is not a constant. Nor is an assignment to more than one name
+  (`a, b = 1, 2`), to an attribute or to an item, or a name with no value
+  (`total: int`). `x = y = 3` gives only the constant `x`.
+
+In Go, these are the rules:
+
+- `modules` holds the `package` line.
+- A function with a receiver, such as `func (d *Db) Close()`, is a method,
+  and so is each method of an interface type.
+- A struct type is only a struct, and an interface type is only an
+  interface. Each other type, an alias too, is a type. A `struct` with no
+  type name, such as `[]struct{…}` or `chan struct{}`, is not a code item.
+- `constants` holds each constant: also each one in a `const (…)` block,
+  and each one in a function. In `const C, D = 5, 6`, `C` and `D` are two
+  constants. The `const (` line is not one. A `var` is not a code item.
+
+A Rust, C, C++, Python or Go file over 10 MiB keeps the colour grammar's
+code items, because a syntax tree takes 17 to 50 times the size of the file
+in memory.
 In each language, a line over 10,000 bytes starts no code item.
 Rust, Python, C, C++, Go, JavaScript and Swift are covered; a kind a language
 has no notion of simply matches nothing there.
@@ -1829,9 +1855,9 @@ default foreground, `n` and `N` step over it, `Ctrl-n` dims it, and an
 exclude filter still removes it. `--emit lines` writes it, and
 `--no-neighbors` leaves it out with the neighbor lines. A code item with
 no body, such as a function signature in a trait, has no end line. In Rust,
-C and C++ the syntax tree gives the end line, after a signature on more than
+C, C++ and Go the syntax tree gives the end line, after a signature on more than
 one line too, and a `const`, a `static` or a `#define` on more than one line
-has one. The colour grammar gives it in Go, JavaScript and TypeScript. In Swift the
+has one. The colour grammar gives it in JavaScript and TypeScript. In Swift the
 braces give it, for each code item with a body, a `class` or an `init` too.
 Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
@@ -3702,8 +3728,8 @@ landing point. A block comment or raw string opened further back than that is
 coloured wrong until it closes — the same trade every editor makes on a jump.
 Lines over 10,000 bytes are left plain; a minified file on one line is not
 worth seconds of regex. The one whole-file parse is the code filters':
-enabling one parses the whole file once — a Rust, C or C++ file with its
-tree-sitter parser, any other file with the grammar over every line — because a filter
+enabling one parses the whole file once — a Rust, C, C++, Python or Go file
+with its tree-sitter parser, any other file with the grammar over every line — because a filter
 needs every line's answer at once — see *Code filters*.
 
 ---
