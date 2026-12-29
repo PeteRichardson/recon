@@ -190,8 +190,8 @@ _Avoid_: context (that is a *Sense*), `-A`/`-B`/`-C` (those are grep's names)
 **Code item**:
 One function, method, class, struct, enum, type, interface, module, impl,
 constant, macro or section in a source file. Where recon has a parser
-for the language of the file (Rust, C, C++, Python, Go, Java, JavaScript
-and TypeScript), the code items
+for the language of the file (Rust, C, C++, Python, Go, Java, JavaScript,
+TypeScript and Swift), the code items
 come from its syntax tree; else they come from the colour grammar
 (syntect's "definitions"). A code item starts on the line of its name. A
 *Code filter* selects one kind of them.

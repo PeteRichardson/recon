@@ -3771,6 +3771,300 @@ export default class App extends React.Component<Props> {
             assert_eq!(extents, vec![(1, 3), (4, 6), (7, 10), (14, 16), (11, 17)]);
             assert!(items.keeps_end_lines);
         }
+
+        /// A Swift class or actor is a class, a struct a struct, an enum an
+        /// enum, a protocol an interface, an extension an impl named by its
+        /// type, and a typealias a type: each only that kind. A func is a
+        /// function, and a method in a type.
+        #[test]
+        fn swift_code_items_have_their_kinds_and_names() {
+            let items = parsed(
+                "Store.swift",
+                "\
+import Foundation
+
+@MainActor
+final class Store {
+    func open() {}
+}
+struct Point {}
+enum Shape { case dot }
+actor Counter {}
+protocol Drawable {}
+extension Point: Drawable {}
+typealias Pair = (Int, Int)
+func main() {}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (3, Kind::Class, "Store"),
+                    (4, Kind::Method, "open"),
+                    (6, Kind::Struct, "Point"),
+                    (7, Kind::Enum, "Shape"),
+                    (8, Kind::Class, "Counter"),
+                    (9, Kind::Interface, "Drawable"),
+                    (10, Kind::Impl, "Point"),
+                    (11, Kind::Type, "Pair"),
+                    (12, Kind::Function, "main"),
+                ])
+            );
+            assert_eq!(items.kinds[3], KindSet::of(&[Kind::Class]));
+            assert_eq!(items.kinds[10], KindSet::of(&[Kind::Impl]));
+            assert!(items.kinds[2].is_empty());
+        }
+
+        /// A Swift init, deinit and subscript are methods named by their
+        /// keyword, also in a protocol, where each signature with no body is
+        /// a method too. A `class func` is a method and not a class.
+        #[test]
+        fn swift_initializers_subscripts_and_signatures_are_methods() {
+            let items = parsed(
+                "Store.swift",
+                "\
+class Store {
+    init(name: String) {}
+    deinit {}
+    subscript(index: Int) -> Int { 0 }
+    class func make() -> Store { Store(name: \"\") }
+}
+protocol Source {
+    init(path: String)
+    func read() -> String
+    subscript(index: Int) -> Int { get }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Class, "Store"),
+                    (1, Kind::Method, "init"),
+                    (2, Kind::Method, "deinit"),
+                    (3, Kind::Method, "subscript"),
+                    (4, Kind::Method, "make"),
+                    (6, Kind::Interface, "Source"),
+                    (7, Kind::Method, "init"),
+                    (8, Kind::Method, "read"),
+                    (9, Kind::Method, "subscript"),
+                ])
+            );
+            assert_eq!(items.kinds[4], KindSet::of(&[Kind::Method]));
+        }
+
+        /// A Swift operator func is a code item named by its operator, also
+        /// a custom one, and a signature of one in a protocol. The line that
+        /// declares a custom operator is no code item.
+        #[test]
+        fn a_swift_operator_func_is_named_by_its_operator() {
+            let items = parsed(
+                "Vector.swift",
+                "\
+infix operator <*>: MultiplicationPrecedence
+struct Vector {
+    static func + (a: Vector, b: Vector) -> Vector { a }
+    static prefix func ! (a: Vector) -> Vector { a }
+    static func == (a: Vector, b: Vector) -> Bool { true }
+}
+func <*> (a: Vector, b: Vector) -> Vector { a }
+protocol Addable {
+    static func + (a: Self, b: Self) -> Self
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (1, Kind::Struct, "Vector"),
+                    (2, Kind::Method, "+"),
+                    (3, Kind::Method, "!"),
+                    (4, Kind::Method, "=="),
+                    (6, Kind::Function, "<*>"),
+                    (7, Kind::Interface, "Addable"),
+                    (8, Kind::Method, "+"),
+                ])
+            );
+            assert!(items.kinds[0].is_empty());
+        }
+
+        /// A Swift extent goes from the line of its name to its closing
+        /// brace, which a code filter keeps: also for a signature over more
+        /// than one line, and an init. A one-line code item has no extent.
+        #[test]
+        fn swift_code_items_end_on_their_closing_brace() {
+            let items = parsed(
+                "Store.swift",
+                "\
+/// A store.
+@MainActor
+final class Store {
+    @Published var count = 0
+
+    func open(
+        path: String
+    ) -> Bool {
+        return true
+    }
+    func one() {}
+    init() {
+        count = 1
+    }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (2, Kind::Class, "Store"),
+                    (5, Kind::Method, "open"),
+                    (10, Kind::Method, "one"),
+                    (11, Kind::Method, "init"),
+                ])
+            );
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(5, 9), (11, 13), (2, 14)]);
+            assert!(items.keeps_end_lines);
+        }
+
+        /// A Swift `let` at file level is a constant for each name it gives
+        /// a value, also a value that a closure call makes. A destructure, a
+        /// `var`, and a `static let` in a type are no code item.
+        #[test]
+        fn a_swift_file_level_let_is_a_constant() {
+            let items = parsed(
+                "Package.swift",
+                "\
+import Foundation
+
+let limit = 10
+public let name = \"x\"
+let typed: Int = 5
+let x = 1, y = 2
+let (a, b) = (1, 2)
+var count = 0
+let formatter: DateFormatter = {
+    DateFormatter()
+}()
+let package = Package(
+    name: \"rem\"
+)
+struct S {
+    static let shared = S()
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (2, Kind::Constant, "limit"),
+                    (3, Kind::Constant, "name"),
+                    (4, Kind::Constant, "typed"),
+                    (5, Kind::Constant, "x"),
+                    (5, Kind::Constant, "y"),
+                    (8, Kind::Constant, "formatter"),
+                    (11, Kind::Constant, "package"),
+                    (14, Kind::Struct, "S"),
+                ])
+            );
+            for row in [6, 7, 15] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(8, 10), (11, 13), (14, 16)]);
+        }
+
+        /// A Swift `let` or `var` with a closure value is a function at each
+        /// level, and a method in a type; at file level it is not also a
+        /// constant.
+        #[test]
+        fn a_swift_closure_with_a_name_is_a_function() {
+            let items = parsed(
+                "View.swift",
+                "\
+let paint = { (code: Int) in
+    print(code)
+}
+struct Panel {
+    let render = { 1 }
+    var onTap: () -> Void = {}
+    func load() {
+        let done = { print(\"done\") }
+    }
+}
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Function, "paint"),
+                    (3, Kind::Struct, "Panel"),
+                    (4, Kind::Method, "render"),
+                    (5, Kind::Method, "onTap"),
+                    (6, Kind::Method, "load"),
+                    (7, Kind::Function, "done"),
+                ])
+            );
+            assert_eq!(items.kinds[0], KindSet::of(&[Kind::Function]));
+            let extents: Vec<_> = items.extents.iter().map(|e| (e.start, e.end)).collect();
+            assert_eq!(extents, vec![(0, 2), (6, 8), (3, 9)]);
+        }
+
+        /// An extension of a qualified or a generic Swift type is named by
+        /// the type's last part, without its arguments. A type in a type is
+        /// its own kind, a func in a func a function, and a func in an `#if`
+        /// block a code item. An `associatedtype`, a property, a computed
+        /// property and an enum case are no code item: they are members.
+        #[test]
+        fn swift_extension_names_nested_items_and_members() {
+            let items = parsed(
+                "Store.swift",
+                "\
+protocol Store {
+    associatedtype Item
+    var count: Int { get }
+}
+extension Array where Element == Int {
+    var total: Int { reduce(0, +) }
+}
+extension Foo.Bar {}
+extension Dictionary<String, Int> {}
+enum Mode {
+    case on, off
+    struct Inner {}
+}
+class Box {
+    var body: some View {
+        Text(\"\")
+    }
+    func outer() {
+        func inner() {}
+    }
+}
+#if os(macOS)
+func mac() {}
+#endif
+",
+            );
+            assert_eq!(
+                names_in(&items),
+                named(&[
+                    (0, Kind::Interface, "Store"),
+                    (4, Kind::Impl, "Array"),
+                    (7, Kind::Impl, "Bar"),
+                    (8, Kind::Impl, "Dictionary"),
+                    (9, Kind::Enum, "Mode"),
+                    (11, Kind::Struct, "Inner"),
+                    (13, Kind::Class, "Box"),
+                    (17, Kind::Method, "outer"),
+                    (18, Kind::Function, "inner"),
+                    (22, Kind::Function, "mac"),
+                ])
+            );
+            for row in [1, 2, 5, 10, 14, 21] {
+                assert!(items.kinds[row].is_empty(), "row {row}");
+            }
+        }
     }
 
     /// One line can start two kinds, and a `KindSet` says both.

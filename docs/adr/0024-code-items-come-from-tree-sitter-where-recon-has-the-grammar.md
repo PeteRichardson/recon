@@ -36,8 +36,10 @@ gives a syntax tree, so each code item has an exact start, end and parent.
   finds (Rust `impl`, `const` and trait method signatures, C `#define`, C++
   `namespace`, a Python `lambda` with a name, Go interface methods and type
   aliases, a Java `static final` field, a JavaScript arrow function in a
-  `const`, a TypeScript `namespace` and `type`) and tag some items two
-  times. JavaScript and TypeScript share one query for the nodes that both
+  `const`, a TypeScript `namespace` and `type`, a Swift `extension`,
+  `typealias` and operator `func`) and tag some items two times. The
+  stock Swift query also gives a struct, an enum and an actor the kind
+  class. JavaScript and TypeScript share one query for the nodes that both
   grammars have, and each adds its own. A function is a method by
   where it is in the tree — its nearest enclosing code item is a class,
   struct, enum, impl or interface — or by a qualified name such as

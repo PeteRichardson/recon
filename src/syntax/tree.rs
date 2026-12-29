@@ -127,6 +127,13 @@ static TSX: LazyLock<Grammar> = LazyLock::new(|| {
     )
 });
 
+static SWIFT: LazyLock<Grammar> = LazyLock::new(|| {
+    Grammar::new(
+        tree_sitter_swift::LANGUAGE.into(),
+        include_str!("queries/swift.scm"),
+    )
+});
+
 /// The detection map: the tree-sitter grammar for the syntect grammar
 /// named `syntax`, if recon has one.
 fn grammar(syntax: &str) -> Option<&'static Grammar> {
@@ -142,6 +149,7 @@ fn grammar(syntax: &str) -> Option<&'static Grammar> {
         "JavaScript" | "JavaScript (Babel)" => Some(&JAVASCRIPT),
         "TypeScript" => Some(&TYPESCRIPT),
         "TypeScriptReact" => Some(&TSX),
+        "Swift" => Some(&SWIFT),
         _ => None,
     }
 }
@@ -284,11 +292,15 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
 /// for `Db<T>::open`, `b` for `namespace a::b`; `~Db` and `operator==` are
 /// names. A TypeScript `namespace a.b` is `b`. A name in quotes, a
 /// JavaScript key or a TypeScript `declare module "store"`, is its text
-/// with no quotes. Other names are their own identifier. `None` for a type
-/// with no one name, such as a tuple.
+/// with no quotes. A Swift type is its last part, with no arguments: `Row`
+/// for `extension Grid.Row`, `Dictionary` for `Dictionary<String, Int>`. A
+/// keyword or an operator, a Swift `init` or `+`, is its own name. Other
+/// names are their own identifier. `None` for a type with no one name, such
+/// as a tuple.
 fn head(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {
         node = match node.kind() {
+            _ if !node.is_named() => return Some(node),
             "reference_type" | "pointer_type" | "generic_type" => {
                 node.child_by_field_name("type")?
             }
@@ -304,6 +316,10 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
             "nested_namespace_specifier" => node.named_children(&mut node.walk()).last()?,
             "nested_identifier" => node.child_by_field_name("property")?,
             "string" => node.named_child(0)?,
+            "user_type" => node
+                .named_children(&mut node.walk())
+                .filter(|child| child.kind() == "type_identifier")
+                .last()?,
             "identifier"
             | "type_identifier"
             | "primitive_type"
@@ -316,7 +332,10 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
             | "operator_cast"
             | "property_identifier"
             | "private_property_identifier"
-            | "string_fragment" => {
+            | "string_fragment"
+            | "simple_identifier"
+            | "custom_operator"
+            | "bang" => {
                 return Some(node);
             }
             _ => return None,

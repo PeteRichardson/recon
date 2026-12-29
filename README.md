@@ -1771,13 +1771,11 @@ AsciiDoc file, an outline from the same mechanism for free. A Markdown
 heading needs a space or a tab after its 1 to 6 `#` characters, as in
 CommonMark and on GitHub: `#520 adds the palette` is a line of text, not a
 heading. The filters are not regexes over the text. For a Rust, C, C++,
-Python, Go, Java, JavaScript or TypeScript file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
+Python, Go, Java, JavaScript, TypeScript or Swift file, a parser ([tree-sitter](https://tree-sitter.github.io/)) reads the file
 into a syntax tree, and the tree says which lines begin a code item. For the other
 languages, the same syntect grammar pass that colours the file says it
 (syntect calls these items "definitions"). So `fn` in a comment or a string
-does not count, a closure binding does not count, and a Swift `func`, `init`,
-`deinit` or `subscript` counts even though bat's Swift grammar names nothing
-the way the others do. In Rust, a code item starts on the line of its name,
+does not count, and nor does a Rust closure in a `let`. In Rust, a code item starts on the line of its name,
 not on the line of an attribute; `constants` holds `static` items too, but
 not a `const fn`, which is a function; and `structs` holds a `union`.
 
@@ -1881,6 +1879,29 @@ TypeScript and TSX have these rules too:
   are not code items.
 - An overload with no body and a `declare function` are not code items.
 
+In Swift, a code item starts on the line of its name, not on the line of an
+attribute such as `@MainActor`. These are the other rules:
+
+- A `class` and an `actor` are classes. A `struct`, an `enum` and a
+  `protocol` are each only a struct, an enum and an interface. A
+  `typealias` is a type.
+- An `extension` is an impl, named by the last part of the type it
+  extends, with no arguments: `extension Grid.Row` is `Row`, and
+  `extension Array where Element == Int` is `Array`.
+- A `func` is a function, and a `func` in a type or an extension is a
+  method. A `func` in a `func` is a function. An operator `func` is named
+  by its operator: `static func +` is the method `+`.
+- `init`, `deinit` and `subscript` are methods named by their keyword, and
+  so is each `func`, `init` and `subscript` signature in a protocol.
+- A `let` or a `var` with a closure value, such as `let paint = { … }`, is
+  a function at each level, and a method in a type.
+- `constants` holds a `let` at file level with one name and a value:
+  `let x = 1, y = 2` gives two constants. A `static let`, a `var`, a `let`
+  in a type or a function, and a `let (a, b) = …` that destructures are not
+  constants.
+- A property, a computed property such as `var body: some View { … }`, an
+  `associatedtype` and an enum `case` are not code items.
+
 A file over 10 MiB keeps the colour grammar's code items, also in a
 language that a parser reads, because a syntax tree takes 17 to 50 times
 the size of the file in memory.
@@ -1905,10 +1926,9 @@ default foreground, `n` and `N` step over it, `Ctrl-n` dims it, and an
 exclude filter still removes it. `--emit lines` writes it, and
 `--no-neighbors` leaves it out with the neighbor lines. A code item with
 no body, such as a function signature in a trait, has no end line. In Rust,
-C, C++, Go, Java, JavaScript and TypeScript the syntax tree gives the end
-line, after a signature on more than one line too, and a `const`, a `static`
-or a `#define` on more than one line has one. In Swift the
-braces give it, for each code item with a body, a `class` or an `init` too.
+C, C++, Go, Java, JavaScript, TypeScript and Swift the syntax tree gives the
+end line, after a signature on more than one line too, and a `const`, a
+`static`, a `#define` or a Swift `let` on more than one line has one.
 Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
 [reveals](#filter-sets)).

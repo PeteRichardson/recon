@@ -203,6 +203,7 @@ tree-sitter-go = { version = "0.25", optional = true }
 tree-sitter-java = { version = "0.23", optional = true }
 tree-sitter-javascript = { version = "0.25", optional = true }
 tree-sitter-typescript = { version = "0.23", optional = true }
+tree-sitter-swift = { version = "0.7", optional = true }
 
 # The advanced filter engine (#474, ADR 0008): lookaround, which the `regex`
 # crate does not have. The same Oniguruma that `regex-onig` above already
@@ -291,6 +292,7 @@ tree-sitter = [
     "dep:tree-sitter-java",
     "dep:tree-sitter-javascript",
     "dep:tree-sitter-typescript",
+    "dep:tree-sitter-swift",
 ]
 
 # `-` in the TUI (#517): when the copy of stdin stops early, `/dev/null` is
