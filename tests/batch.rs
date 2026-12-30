@@ -84,7 +84,9 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// #783: `--comment-lines` keeps the lead comment lines above each
-/// function, by count or all; `--no-neighbors` leaves them out.
+/// function, by count or all; `--no-neighbors` leaves them out. Only
+/// tree-sitter finds the `#[inline]` line as an attribute (ADR 0025).
+#[cfg(feature = "tree-sitter")]
 #[test]
 fn comment_lines_keeps_the_lead_comment_of_a_code_filter() {
     let lines = |name: &str, flags: &[&str]| {
