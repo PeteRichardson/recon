@@ -85,6 +85,30 @@ impl Lookaround {
         &self.source
     }
 
+    /// Whether the pattern is tried at every position of a line that does
+    /// not match, reads to the end of the line each time, and would match
+    /// the same lines with a `^` before each branch (#552). It reads the
+    /// source with the references expanded.
+    ///
+    /// Each branch is lookaheads that start with `.*`, then nothing or a
+    /// `.*`. A match from a later position is then a match from the start
+    /// too, as the `.*` reads what is between. That is not so for
+    /// `(?=.*a)foo`, which a `^` would change, so it is not one of these.
+    ///
+    /// Oniguruma anchors a pattern itself when every branch reaches a greedy
+    /// `.*` outside a lookahead, so `.*foo` is not slow.
+    ///
+    /// This finds the usual shape, not every slow pattern: the step limit is
+    /// for the others.
+    #[must_use]
+    pub fn is_slow_without_anchor(&self) -> bool {
+        after_lookaheads(&self.source).is_some_and(|rests| {
+            !rests
+                .iter()
+                .all(|rest| rest.starts_with(".*") && !rest.starts_with(".*?"))
+        })
+    }
+
     /// Where the first match in `line` at or after byte `from` is, or
     /// `Err(OverLimit)` when the search took more than `limit` steps.
     pub fn find_at(
@@ -139,6 +163,68 @@ impl Lookaround {
             // the pattern did too much work on this line.
             .map_err(|_| OverLimit)
     }
+}
+
+/// What follows the lookaheads at the start of each top-level branch of
+/// `pattern`, when a `^` before each branch would match the same lines, and
+/// `None` when it might not.
+fn after_lookaheads(pattern: &str) -> Option<Vec<&str>> {
+    let (split, end) = branches(pattern);
+    if end != pattern.len() {
+        return None;
+    }
+    split
+        .into_iter()
+        .map(|branch| {
+            let mut rest = branch;
+            while let Some(inside) = rest.strip_prefix("(?=") {
+                let (_, end) = branches(inside);
+                after_lookaheads(&inside[..end])?;
+                rest = inside[end..].strip_prefix(')')?;
+            }
+            let shifts = rest.starts_with(".*") || (rest.is_empty() && !branch.is_empty());
+            shifts.then_some(rest)
+        })
+        .collect()
+}
+
+/// The branches of the group that `text` starts inside, split at its own
+/// `|`, and where the group ends: at the `)` that closes it, or at the end
+/// of `text`. An escape or a character class hides these characters.
+fn branches(text: &str) -> (Vec<&str>, usize) {
+    let mut branches = Vec::new();
+    let mut start = 0;
+    let mut depth = 0usize;
+    // Where the open character class's first member is.
+    let mut class: Option<usize> = None;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match (c, class) {
+            ('\\', _) => {
+                chars.next();
+            }
+            // A `]` first in a class is a member of it.
+            (']', Some(first)) if at > first => class = None,
+            (_, Some(_)) => {}
+            ('[', None) => {
+                let negated = chars.next_if(|&(_, c)| c == '^').is_some();
+                class = Some(at + 1 + usize::from(negated));
+            }
+            ('(', None) => depth += 1,
+            (')', None) if depth == 0 => {
+                branches.push(&text[start..at]);
+                return (branches, at);
+            }
+            (')', None) => depth -= 1,
+            ('|', None) if depth == 0 => {
+                branches.push(&text[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    branches.push(&text[start..]);
+    (branches, text.len())
 }
 
 /// A line took more steps than the limit allows. It counts as no match.
@@ -291,6 +377,65 @@ mod tests {
             set.verdict("Summary only", KindSet::EMPTY),
             Verdict::Unmatched
         );
+    }
+
+    /// The shapes that are slow with no `^` (#552), and that a `^` before
+    /// each branch leaves matching the same lines.
+    #[test]
+    fn a_pattern_of_unanchored_lookaheads_is_slow_without_an_anchor() {
+        let lines = [
+            "", "a", "b", "xb", "x a b", "b x a", "|a", "x)b a", "ab]c", "a\u{e9}b",
+        ];
+        for (pattern, anchored) in [
+            ("(?=.*a)(?=.*b)", "^(?=.*a)(?=.*b)"),
+            ("(?=.*a)", "^(?=.*a)"),
+            ("(?=.*a)|(?=.*b)", "^(?=.*a)|^(?=.*b)"),
+            ("(?=.*(?:a|b))(?=.*x)", "^(?=.*(?:a|b))(?=.*x)"),
+            ("(?=.*a|.*b)(?=.*x)", "^(?=.*a|.*b)(?=.*x)"),
+            (r"(?=.*[)|])(?=.*a)", r"^(?=.*[)|])(?=.*a)"),
+            (r"(?=.*[])])(?=.*b)", r"^(?=.*[])])(?=.*b)"),
+            (r"(?=.*[^])])(?=.*b)", r"^(?=.*[^])])(?=.*b)"),
+            (r"(?=.*\))(?=.*b)", r"^(?=.*\))(?=.*b)"),
+            ("(?=.*a).*?b", "^(?=.*a).*?b"),
+            (".*?a.*b", "^.*?a.*b"),
+            ("(?=.*a)|.*b", "^(?=.*a)|^.*b"),
+        ] {
+            let regex = Lookaround::new(pattern).expect("valid");
+            assert!(regex.is_slow_without_anchor(), "{pattern}");
+            let anchored = Lookaround::new(anchored).expect("valid");
+            assert!(!anchored.is_slow_without_anchor(), "^ {pattern}");
+            for line in lines {
+                assert_eq!(
+                    regex.test(line, DEFAULT_STEP_LIMIT),
+                    anchored.test(line, DEFAULT_STEP_LIMIT),
+                    "{pattern} on {line:?}"
+                );
+            }
+        }
+    }
+
+    /// No hint for a pattern that a `^` would change, or that Oniguruma
+    /// anchors itself.
+    #[test]
+    fn other_patterns_are_not_slow_for_want_of_an_anchor() {
+        for pattern in [
+            // A `^` here loses lines, such as `xfoo a`.
+            "(?=.*a)foo",
+            "(?=.*a|b)(?=.*x)",
+            "(?=.*a)|b",
+            "(?=.*a)(?!.*b)",
+            "(?=a)(?=.*b)",
+            // Fast as they are.
+            ".*foo",
+            "(?=.*a).*b",
+            ".*a|.*b",
+            "(?=.*a)|",
+            "foo",
+            "",
+        ] {
+            let regex = Lookaround::new(pattern).expect("valid");
+            assert!(!regex.is_slow_without_anchor(), "{pattern}");
+        }
     }
 
     /// The issue's example: the org's pattern and the team's word, in

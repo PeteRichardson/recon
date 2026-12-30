@@ -33,6 +33,22 @@ fn the_editor_shows_the_expansion_and_matches_with_it() {
     );
 }
 
+/// The slow-pattern hint (#552) reads the pattern with its references
+/// expanded, and shares the row with the expansion.
+#[test]
+fn a_reference_in_a_slow_pattern_shows_the_hint_and_the_expansion() {
+    let mut app = app_with_org("editor_reference_slow");
+    open_editor(&mut app);
+    ctrl(&mut app, KeyCode::Char('e'));
+    typed(&mut app, "(?=.*${org:Summary})");
+
+    let screen = rendered(&mut app);
+    assert!(
+        screen.contains("add ^ at the start · expands to: (?=.*(?:^ERROR))"),
+        "{screen}"
+    );
+}
+
 #[test]
 fn a_broken_reference_in_the_editor_matches_nothing_and_says_why() {
     let mut app = app_with_org("editor_reference_broken");

@@ -1454,6 +1454,8 @@ in full first, so the count is for the whole file.
 A pattern that does not compile shows its error under the pattern — `error:
 unclosed group` — and the highlight and the count stay as the last pattern
 that compiled left them, so a half-typed `(` does not clear the screen.
+An [advanced](#advanced-filters) pattern that needs a `^` to be fast on long
+lines shows a hint in the same place.
 
 | Key(s) | Action | Name(s) |
 | --- | --- | --- |
@@ -2130,10 +2132,14 @@ each position where a match can start. The limit is a count of steps, not a
 time, so a line gives the same result on every computer.
 
 A step is one backtrack. Oniguruma does not count the characters it reads
-forward. Thus a pattern with no `^` that starts with `.*`, for example
+forward. Thus a pattern with no `^` that starts with `(?=.*`, for example
 `(?=.*a)(?=.*b)`, can still be slow on a very long line that has no `b`:
 each start position reads to the end of the line, and no step is counted.
 Start such a pattern with `^`, so that Oniguruma tries only one position.
+In a pattern with `|`, start each branch with `^`. The filter editor shows
+`⚠ slow on long lines: add ^ at the start` while you write such a pattern.
+This hint finds the usual shape, not every slow pattern.
+
 To change the limit:
 
 ```toml
