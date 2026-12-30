@@ -858,12 +858,18 @@ mod tests {
     fn dropping_a_spool_kills_its_command_and_deletes_its_file() {
         let dir = crate::fixtures::fixture_dir("command_spool_drop");
         let file = fixture_file("command_spool_drop.txt", b"x\n");
-        let mark = dir.join("still-running");
-        // The mark is the work of a child of the command: the kill must
-        // reach it too.
-        let script = format!("echo one; (sleep 1; touch '{}') & wait", mark.display());
+        let pid_file = dir.join("child.pid");
+        let _ = std::fs::remove_file(&pid_file);
+        // A child of the command writes its PID: the kill must reach it
+        // too. The test waits for the PID to die, not for a fixed time,
+        // so a slow runner cannot fail it (#793). The timeout is past
+        // the deadline, so only the drop can kill it in time.
+        let script = format!(
+            "echo one; sh -c 'echo $$ > \"{}\"; exec sleep 60' & wait",
+            pid_file.display()
+        );
         let output = super::run(
-            &command(&["sh", "-c", &script]),
+            &command(&["sh", "-c", &script]).with_timeout(Duration::from_secs(60)),
             &file,
             0,
             &Spooling {
@@ -882,10 +888,28 @@ mod tests {
             "{} is not in [spool] dir",
             path.display()
         );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            match std::fs::read_to_string(&pid_file) {
+                Ok(text) if text.ends_with('\n') => break text.trim().to_string(),
+                _ if Instant::now() > deadline => panic!("the child did not start"),
+                _ => thread::sleep(Duration::from_millis(20)),
+            }
+        };
         drop(spool);
         assert!(!path.exists(), "{} was left", path.display());
-        thread::sleep(Duration::from_millis(1500));
-        assert!(!mark.exists(), "the command was not killed");
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", &pid])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("kill -0")
+                .success()
+        };
+        while alive() {
+            assert!(Instant::now() < deadline, "the command was not killed");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// `spool = true` sends all the output to the spool, however small.
