@@ -15,8 +15,10 @@ belongs to an item without a guess from the text.
 
 - **The lead comment** of a code item is the comment-only and
   attribute-only lines directly above it. A blank line or a line with code
-  stops it. Only a tree-sitter grammar finds it; the syntect languages are
-  #789.
+  stops it. In a language with no tree-sitter grammar, the syntect scan
+  finds it (#789): a line is a comment line when each token that is not
+  white space has a `comment` scope. That scan does not find attributes,
+  so there an attribute line is a code line and stops the lead.
 - **A Python docstring is part of the lead** (#788), although it is under
   the `def` or `class` line: the string that is the first statement of the
   body. It gets a full count of its own, beside the `#` comment above. A

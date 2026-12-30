@@ -249,8 +249,8 @@ _Avoid_: tags, tag file, symbol table, workspace index
 The comment lines directly above a code item, and the attribute lines
 (`#[derive(..)]`, a decorator) between them and the item. A blank line or
 a code line stops it. A code filter keeps the first `comment_lines` of
-them as *neighbor lines*; `all` keeps the attribute lines too. Only a
-tree-sitter grammar finds them. In Python the lead also has the docstring
+them as *neighbor lines*; `all` keeps the attribute lines too. Where no
+tree-sitter grammar parses the file, the lead has only comment lines. In Python the lead also has the docstring
 under a `def` or `class`, kept by a count of its own.
 _Avoid_: doc block, header comment
 
