@@ -145,6 +145,31 @@ fn comment_lines_keeps_a_python_docstring() {
     assert_eq!(off, "1\tdef one():\n", "{err}");
 }
 
+/// #789: in a language with no tree-sitter grammar, the syntect scan finds
+/// the comment lines above a code item, by the same count.
+#[test]
+fn comment_lines_keeps_a_ruby_comment() {
+    let lines = |name: &str, flags: &[&str]| {
+        let dir = fixture(name);
+        let home = dir.join("config");
+        fs::create_dir_all(&home).expect("create config dir");
+        let demo = dir.join("lead.rb");
+        fs::write(&demo, "# One.\n# Two.\ndef one\nend\n").expect("write");
+        let mut args = vec!["--set", "code:functions", "--emit", "lines", "-n"];
+        args.extend_from_slice(flags);
+        args.push(demo.to_str().expect("utf-8 path"));
+        let out = recon(&home, &args, b"");
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let (one, err) = lines("ruby_comment_one", &["--comment-lines", "1"]);
+    assert_eq!(one, "1\t# One.\n3\tdef one\n", "{err}");
+    let (off, err) = lines(
+        "ruby_comment_off",
+        &["--comment-lines", "all", "--no-neighbors"],
+    );
+    assert_eq!(off, "3\tdef one\n", "{err}");
+}
+
 /// #511: batch mode always hides, so `--emit files` lists only the matching
 /// inputs, not every readable one — and `--hide` changes nothing. The list
 /// comes from `--files-from -` (#517).

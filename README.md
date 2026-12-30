@@ -1957,8 +1957,9 @@ session. The actions `global.comments.more`, `global.comments.less` and
 `global.comments.toggle` change it by one, or turn it off and on again.
 They have no default key: give them keys in `[keymap]`. `more` at `all`
 does nothing, `less` from `all` goes to the last count, and the toggle from
-0 goes back to the last value (1 at first). Only a tree-sitter grammar
-finds lead comments.
+0 goes back to the last value (1 at first). In a language with no
+tree-sitter grammar, the lead comment is only the comment lines: an
+attribute line there is a code line, so it stops the lead comment.
 
 In Python, the same count also keeps the *docstring* of each `def` and
 `class`, under its first line. The docstring gets a full count of its own,

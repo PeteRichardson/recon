@@ -1012,6 +1012,13 @@ impl KindScopes {
     /// `stack` the scopes open over it, innermost last.
     fn note(&self, stack: &[Scope], token: &str, line: &mut LineNotes) {
         let text = token.trim();
+        if !text.is_empty() {
+            if stack.iter().any(|open| self.comment.is_prefix_of(*open)) {
+                line.comment = true;
+            } else {
+                line.code = true;
+            }
+        }
         // A blank token can only carry on a name the one before it started.
         if text.is_empty() && line.open_names.is_empty() {
             return;
@@ -1113,6 +1120,10 @@ struct LineNotes {
     awaiting: KindSet,
     /// Whether the last token that is not blank ends with a `.`.
     after_dot: bool,
+    /// Whether a token that is not blank is in a comment, and whether one
+    /// is not: a line with only the first is a comment line (#789).
+    comment: bool,
+    code: bool,
 }
 
 /// The identifier `text` starts with, if any: a letter or `_`, then
@@ -1186,6 +1197,8 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
     let mut named = vec![KindSet::EMPTY; lines.len()];
     let mut keyworded = vec![KindSet::EMPTY; lines.len()];
     let mut names = Vec::new();
+    // Whether each line holds only a comment (#789).
+    let mut comment = vec![false; lines.len()];
     // Each line that may start a code item with a body, and the depth of
     // the stack before it: innermost last.
     let mut open: Vec<(usize, usize)> = Vec::new();
@@ -1261,6 +1274,7 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
         }
         named[row] = notes.named;
         keyworded[row] = notes.keyworded;
+        comment[row] = notes.comment && !notes.code;
         names.extend(notes.names.into_iter().map(|(kind, mut text, by_keyword)| {
             text.truncate(text.trim_end().len());
             (Name { row, kind, text }, by_keyword)
@@ -1315,13 +1329,39 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
         .map(|(name, _)| name)
         .collect();
     mark_methods(&mut kinds, &extents, &mut names);
+    let leads = comment_leads(&kinds, &comment);
     CodeItems {
         kinds,
         extents,
         keeps_end_lines: !indented,
         names,
-        leads: Vec::new(),
+        leads,
     }
+}
+
+/// The lead of each line that starts a code item (#789): the comment
+/// lines directly above it. The scan does not find attribute lines, so
+/// one stops the lead as code does.
+fn comment_leads(kinds: &[KindSet], comment: &[bool]) -> Vec<Lead> {
+    let mut leads = Vec::new();
+    for (row, kinds) in kinds.iter().enumerate() {
+        if kinds.is_empty() {
+            continue;
+        }
+        let mut first = row;
+        while first > 0 && comment[first - 1] {
+            first -= 1;
+        }
+        if first < row {
+            leads.push(Lead {
+                row,
+                first,
+                comments: (first..row).collect(),
+                docstring: None,
+            });
+        }
+    }
+    leads
 }
 
 /// The kinds whose functions are methods (#769).
@@ -1591,6 +1631,47 @@ mod tests {
             .filter(|(_, set)| set.contains(kind))
             .map(|(row, _)| row)
             .collect()
+    }
+
+    /// The syntect scan finds a lead comment too (#789): the lines
+    /// directly above a code item whose every token that is not white
+    /// space is in a comment. An attribute line is code there, so it stops
+    /// the lead, as a blank line does.
+    #[test]
+    fn the_syntect_scan_finds_the_comment_lines_above_a_code_item() {
+        let rust = lines(
+            "\
+// One.
+/* Two
+   three. */
+fn draw() {}
+/// Four.
+#[inline]
+fn fill() {}
+
+x(); // five
+fn stroke() {}
+",
+        );
+        assert_eq!(
+            scanned("a.rs", &rust).leads,
+            vec![Lead {
+                row: 3,
+                first: 0,
+                comments: vec![0, 1, 2],
+                docstring: None,
+            }]
+        );
+        let ruby = lines("# Draws it.\ndef draw\nend\n");
+        assert_eq!(
+            scanned("a.rb", &ruby).leads,
+            vec![Lead {
+                row: 1,
+                first: 0,
+                comments: vec![0],
+                docstring: None,
+            }]
+        );
     }
 
     const RUST: &str = "\
