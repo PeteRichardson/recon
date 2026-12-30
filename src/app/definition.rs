@@ -22,6 +22,8 @@ pub(super) struct Choice {
     pub(super) kind: Kind,
     /// The path from the project root, and the line number: `src/lib.rs:4`.
     pub(super) place: String,
+    /// The name after its parent (#796): `App::draw`.
+    pub(super) name: String,
     /// The line, without its indent.
     pub(super) text: String,
     /// The column of the name in the line.
@@ -35,6 +37,8 @@ pub(super) struct Picker {
     pub(super) choices: Vec<Choice>,
     /// The chosen definition, an index into `choices`.
     selected: usize,
+    /// Whether a definition has a parent, so that the list shows the names.
+    pub(super) qualified: bool,
     /// The first row of the list on the screen.
     pub(super) top: usize,
     /// What the reports add while the project index is not complete.
@@ -48,13 +52,14 @@ const NOT_COMPLETE: &str = " (index not complete)";
 
 impl Picker {
     /// The definitions that each word of `filter` is in, as indexes into
-    /// `choices`: in the place or in the line, in any case.
+    /// `choices`: in the place, the name or the line, in any case.
     pub(super) fn matching(&self, filter: &str) -> Vec<usize> {
         let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
         (0..self.choices.len())
             .filter(|&i| {
                 let choice = &self.choices[i];
-                let text = format!("{}\n{}", choice.place, choice.text).to_lowercase();
+                let text =
+                    format!("{}\n{}\n{}", choice.place, choice.name, choice.text).to_lowercase();
                 words.iter().all(|word| text.contains(word.as_str()))
             })
             .collect()
@@ -97,15 +102,21 @@ impl App<'_> {
             self.report(NO_WORD, false);
             return;
         };
-        let mut here: Vec<(usize, Kind)> = self
+        let file = lexical_absolute(self.view.filename());
+        let mut here: Vec<Entry> = self
             .document
             .scanned_code_items()
             .names
             .iter()
             .filter(|name| name.text == word)
-            .map(|name| (name.row, name.kind))
+            .map(|name| Entry {
+                path: file.clone(),
+                row: name.row,
+                kind: name.kind,
+                parent: name.parent.clone(),
+            })
             .collect();
-        here.dedup_by_key(|&mut (row, _)| row);
+        here.dedup_by_key(|entry| entry.row);
         let mut found = self.project_definitions(&word);
         if found.is_none() && here.is_empty() {
             if !self.index_on_miss(&word) {
@@ -126,7 +137,6 @@ impl App<'_> {
             Some(found) if !found.complete => NOT_COMPLETE,
             _ => "",
         };
-        let file = lexical_absolute(self.view.filename());
         let elsewhere: Vec<Entry> = found
             .map(|found| found.entries)
             .unwrap_or_default()
@@ -145,8 +155,8 @@ impl App<'_> {
         }
         // No reveal shows a line that an exclude filter removes.
         let verdicts = self.document.verdicts();
-        here.retain(|&(row, _)| verdicts.get(row) != Some(&Verdict::Excluded));
-        let rows: Vec<usize> = here.iter().map(|&(row, _)| row).collect();
+        here.retain(|entry| verdicts.get(entry.row) != Some(&Verdict::Excluded));
+        let rows: Vec<usize> = here.iter().map(|entry| entry.row).collect();
         let index = choose(&rows, self.cursor_source());
         match (rows.as_slice(), elsewhere.as_slice()) {
             ([], []) => {
@@ -201,28 +211,31 @@ impl App<'_> {
     fn open_definition_picker(
         &mut self,
         word: &str,
-        here: &[(usize, Kind)],
+        here: &[Entry],
         mut elsewhere: Vec<Entry>,
         selected: usize,
         note: &'static str,
     ) {
         let root = self.index_root();
         let file = lexical_absolute(self.view.filename());
-        let choice = |path: &Path, row: usize, kind: Kind, lines: Option<&Lines>| {
-            let line = lines.and_then(|lines| lines.get(row)).unwrap_or_default();
-            let relative = path.strip_prefix(&root).unwrap_or(path);
+        let choice = |entry: &Entry, lines: Option<&Lines>| {
+            let line = lines
+                .and_then(|lines| lines.get(entry.row))
+                .unwrap_or_default();
+            let relative = entry.path.strip_prefix(&root).unwrap_or(&entry.path);
             Choice {
-                path: path.to_path_buf(),
-                row,
-                kind,
-                place: format!("{}:{}", relative.display(), row + 1),
+                path: entry.path.clone(),
+                row: entry.row,
+                kind: entry.kind,
+                place: format!("{}:{}", relative.display(), entry.row + 1),
+                name: format!("{}{word}", entry.parent),
                 text: line.trim_start().replace('\t', " "),
                 column: name_column(&line, word),
             }
         };
         let mut choices: Vec<Choice> = here
             .iter()
-            .map(|&(row, kind)| choice(&file, row, kind, Some(self.document.lines())))
+            .map(|entry| choice(entry, Some(self.document.lines())))
             .collect();
         let folder = file.parent().unwrap_or(&file);
         elsewhere.sort_by_key(|entry| distance(folder, entry.path.parent().unwrap_or(&entry.path)));
@@ -232,13 +245,17 @@ impl App<'_> {
                 read = Some((&entry.path, read_lines(&entry.path)));
             }
             let lines = read.as_ref().and_then(|(_, lines)| lines.as_ref());
-            choices.push(choice(&entry.path, entry.row, entry.kind, lines));
+            choices.push(choice(entry, lines));
         }
         let mut prompt = SearchPrompt::new(PromptKind::Definition);
         prompt.label = Some(format!("definition {word}{note}: "));
         prompt.definitions = Some(Picker {
             choices,
             selected,
+            qualified: here
+                .iter()
+                .chain(&elsewhere)
+                .any(|entry| !entry.parent.is_empty()),
             top: 0,
             note,
         });

@@ -6,10 +6,10 @@
 //!
 //! - the magic `RCNINDEX`, the format number, the build of recon that
 //!   wrote the file, and the root;
-//! - the names that the code items use, each one time;
+//! - the names that the code items use, then their parents, each one time;
 //! - the files, each as its path under the root, its stamp, and its code
 //!   items, or `u32::MAX` items for a file that no grammar claims. A code
-//!   item is its row, its kind and the number of its name.
+//!   item is its row, its kind, and the numbers of its name and its parent.
 //!
 //! The scan of a new build reads every file again, because a new build can
 //! find other code items. A file of another format, build or root, or a
@@ -23,11 +23,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const MAGIC: &[u8; 8] = b"RCNINDEX";
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 /// The items count of a file that no grammar claims.
 const UNCLAIMED: u32 = u32::MAX;
-/// The bytes of one code item: its row, its kind and its name.
-const ITEM: usize = 4 + 1 + 4;
+/// The bytes of one code item: its row, its kind, its name and its parent.
+const ITEM: usize = 4 + 1 + 4 + 4;
 /// A cache file that no session wrote for this long is deleted, so that
 /// the folder does not keep the index of each project recon ever saw.
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -129,6 +129,42 @@ struct Saved<'a> {
     items: Option<&'a [Item]>,
 }
 
+/// The texts that the written items use, numbered again from 0 in the order
+/// of their first use.
+struct Used<'a> {
+    /// The new number of each text, by its number in the index.
+    numbers: Vec<Option<u32>>,
+    texts: Vec<&'a str>,
+}
+
+impl<'a> Used<'a> {
+    fn of(all: &[&'a str], numbers: impl Iterator<Item = u32>) -> Self {
+        let mut used = Self {
+            numbers: vec![None; all.len()],
+            texts: Vec::new(),
+        };
+        for number in numbers {
+            let at = number as usize;
+            if used.numbers[at].is_none() {
+                used.numbers[at] = Some(len32(used.texts.len()));
+                used.texts.push(all[at]);
+            }
+        }
+        used
+    }
+
+    fn put_texts(&self, out: &mut Vec<u8>) {
+        put_u32(out, len32(self.texts.len()));
+        for text in &self.texts {
+            put_bytes(out, text.as_bytes());
+        }
+    }
+
+    fn put_number(&self, out: &mut Vec<u8>, number: u32) {
+        put_u32(out, self.numbers[number as usize].expect("a used text"));
+    }
+}
+
 /// The bytes of `index`, the index of the project at `root`. A file that
 /// is gone is not written, and nor is a file that is not under `root` or
 /// that has a stamp from before 1970: the next scan reads that file again.
@@ -150,25 +186,18 @@ fn encode(index: &Index, build: &str, root: &Path) -> Vec<u8> {
             })
         })
         .collect();
-    // Only the names that the written items use, numbered again from 0.
-    let mut written = vec![UNCLAIMED; index.holders.len()];
-    let mut names = Vec::new();
-    for item in files.iter().filter_map(|file| file.items).flatten() {
-        if written[item.name as usize] == UNCLAIMED {
-            written[item.name as usize] = len32(names.len());
-            names.push(text[item.name as usize]);
-        }
-    }
+    let items = || files.iter().filter_map(|file| file.items).flatten();
+    let names = Used::of(&text, items().map(|item| item.name));
+    let parents: Vec<&str> = index.parents.texts.iter().map(|text| &**text).collect();
+    let parents = Used::of(&parents, items().map(|item| item.parent));
 
     let mut out = Vec::new();
     out.extend_from_slice(MAGIC);
     put_u32(&mut out, FORMAT);
     put_bytes(&mut out, build.as_bytes());
     put_bytes(&mut out, path_bytes(root).unwrap_or_default());
-    put_u32(&mut out, len32(names.len()));
-    for name in names {
-        put_bytes(&mut out, name.as_bytes());
-    }
+    names.put_texts(&mut out);
+    parents.put_texts(&mut out);
     put_u32(&mut out, len32(files.len()));
     for file in files {
         put_bytes(&mut out, file.path);
@@ -183,7 +212,8 @@ fn encode(index: &Index, build: &str, root: &Path) -> Vec<u8> {
         for item in items {
             put_u32(&mut out, item.row);
             out.push(kind_byte(item.kind));
-            put_u32(&mut out, written[item.name as usize]);
+            names.put_number(&mut out, item.name);
+            parents.put_number(&mut out, item.parent);
         }
     }
     out
@@ -201,13 +231,9 @@ fn decode(bytes: &[u8], build: &str, root: &Path) -> Option<Index> {
         return None;
     }
     let mut index = Index::default();
-    // The number of each name in the file, in the index.
-    let names = bytes.count(4)?;
-    let mut numbers = Vec::with_capacity(names);
-    for _ in 0..names {
-        let text = std::str::from_utf8(bytes.bytes()?).ok()?;
-        numbers.push(index.number(text.to_owned()));
-    }
+    // The number in the index of each name in the file, and of each parent.
+    let names = bytes.texts(|text| index.number(text.to_owned()))?;
+    let parents = bytes.texts(|text| index.parents.number(text))?;
     let files = bytes.count(4 + 8 + 4 + 8 + 4)?;
     index.files.reserve(files);
     for file in 0..len32(files) {
@@ -223,9 +249,15 @@ fn decode(bytes: &[u8], build: &str, root: &Path) -> Option<Index> {
                     .map(|_| {
                         let row = bytes.u32()?;
                         let kind = *Kind::ALL.get(usize::from(bytes.u8()?))?;
-                        let name = *numbers.get(bytes.u32()? as usize)?;
+                        let name = *names.get(bytes.u32()? as usize)?;
+                        let parent = *parents.get(bytes.u32()? as usize)?;
                         index.holders[name as usize].add(file);
-                        Some(Item { row, kind, name })
+                        Some(Item {
+                            row,
+                            kind,
+                            name,
+                            parent,
+                        })
                     })
                     .collect::<Option<Box<[Item]>>>()?;
                 Contents::Items(items)
@@ -267,6 +299,15 @@ impl<'a> Bytes<'a> {
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let len = self.u32()?;
         self.take(usize::try_from(len).ok()?)
+    }
+
+    /// The number that `number` gives each text of a table that
+    /// [`Used::put_texts`] wrote.
+    fn texts(&mut self, mut number: impl FnMut(&str) -> u32) -> Option<Vec<u32>> {
+        let count = self.count(4)?;
+        (0..count)
+            .map(|_| Some(number(std::str::from_utf8(self.bytes()?).ok()?)))
+            .collect()
     }
 
     /// A count of things that are each `least` bytes or more: `None` when

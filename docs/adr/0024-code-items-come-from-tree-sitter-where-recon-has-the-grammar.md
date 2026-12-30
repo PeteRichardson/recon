@@ -64,6 +64,11 @@ gives a syntax tree, so each code item has an exact start, end and parent.
   scan, and CI's `--no-default-features` job tests that path.
 - **The index cache format does not change.** The cache records the build,
   with its build time, so a new build reads all the files again.
+- **A code item keeps its nearest parent (#796, added 2026-12-30).** The
+  parent is a text with the separator of the language: `App::`,
+  `<App as Widget>::`, `AppStore.`. Only the parsed languages have it, because
+  the syntect scan has no tree. The index saves the parents, so this is
+  format 2 of its cache.
 
 ## Considered
 

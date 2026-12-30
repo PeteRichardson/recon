@@ -958,6 +958,11 @@ pub(crate) struct Name {
     pub(crate) row: usize,
     pub(crate) kind: Kind,
     pub(crate) text: String,
+    /// What comes before `text` in the qualified name (#796): the nearest
+    /// parent and the separator of the language, `App::` or `AppStore.`.
+    /// Empty for a code item with no parent, and where recon has no
+    /// tree-sitter grammar.
+    pub(crate) parent: String,
 }
 
 /// The rows of one code item, from the line that starts it to its end
@@ -1277,7 +1282,13 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
         comment[row] = notes.comment && !notes.code;
         names.extend(notes.names.into_iter().map(|(kind, mut text, by_keyword)| {
             text.truncate(text.trim_end().len());
-            (Name { row, kind, text }, by_keyword)
+            let name = Name {
+                row,
+                kind,
+                text,
+                parent: String::new(),
+            };
+            (name, by_keyword)
         }));
         if indented || braced {
             continue;
@@ -2591,6 +2602,202 @@ int main(void) { return 0; }
         /// `name`: from tree-sitter where recon has the grammar.
         fn parsed(name: &str, text: &str) -> CodeItems {
             code_items(Path::new(name), &lines(text)).expect("a bundled grammar")
+        }
+
+        /// The qualified name of each code item of `text`, read from a file
+        /// named `name`: its parent, then its name.
+        fn qualified(name: &str, text: &str) -> Vec<String> {
+            parsed(name, text)
+                .names
+                .iter()
+                .map(|name| format!("{}{}", name.parent, name.text))
+                .collect()
+        }
+
+        /// The parent of a Rust code item is the nearest one around it
+        /// (#796). A method has the type of its impl, with the trait when
+        /// there is one.
+        #[test]
+        fn a_rust_code_item_has_its_type_and_trait_as_its_parent() {
+            assert_eq!(
+                qualified(
+                    "a.rs",
+                    "\
+fn main() {}
+mod store {
+    impl<T> App<T> {
+        const LIMIT: u32 = 1;
+        fn draw(&self) {
+            fn helper() {}
+        }
+    }
+    impl fmt::Display for App<u8> {
+        fn fmt(&self) {}
+    }
+    impl Area for (u8, u8) {
+        fn area(&self) {}
+    }
+}
+trait Area {
+    fn area(&self);
+}
+",
+                ),
+                [
+                    "main",
+                    "store",
+                    "store::App",
+                    "App::LIMIT",
+                    "App::draw",
+                    "draw::helper",
+                    "store::App",
+                    "<App as Display>::fmt",
+                    "area",
+                    "Area",
+                    "Area::area",
+                ]
+            );
+        }
+
+        /// A C++ method that is defined out of its class has the class as its
+        /// parent, not the namespace around it (#796).
+        #[test]
+        fn a_cpp_method_out_of_its_class_has_the_class_as_its_parent() {
+            assert_eq!(
+                qualified(
+                    "a.cpp",
+                    "\
+namespace store {
+class Db {
+    void close() {}
+    void open();
+};
+void Db::open() {}
+void free_one() {}
+}
+void store::Db::flush() {}
+template <class T> void Stack<T>::push(T t) {}
+void ::reset() {}
+",
+                ),
+                [
+                    "store",
+                    "store::Db",
+                    "Db::close",
+                    "Db::open",
+                    "Db::open",
+                    "store::free_one",
+                    "Db::flush",
+                    "Stack::push",
+                    "reset",
+                ]
+            );
+        }
+
+        /// A Go method has the type of its receiver as its parent, and a
+        /// method of an interface has the interface (#796).
+        #[test]
+        fn a_go_method_has_the_type_of_its_receiver_as_its_parent() {
+            assert_eq!(
+                qualified(
+                    "a.go",
+                    "\
+package web
+type Server struct{}
+func (s *Server) Start() {}
+func (s Server) Stop() {}
+func (l *List[T]) Push(t T) {}
+func (Server) Name() {}
+func main() {}
+type Runner interface {
+	Run()
+}
+",
+                ),
+                [
+                    "web",
+                    "Server",
+                    "Server.Start",
+                    "Server.Stop",
+                    "List.Push",
+                    "Server.Name",
+                    "main",
+                    "Runner",
+                    "Runner.Run",
+                ]
+            );
+        }
+
+        /// In the other languages the parent is the nearest code item around
+        /// a code item that has a name (#796). A Swift extension has the name
+        /// of the type it extends.
+        #[test]
+        fn a_method_has_its_type_as_its_parent_in_each_language() {
+            for (file, text, expected) in [
+                (
+                    "a.c",
+                    "struct Outer {\n  struct Inner { int x; } in;\n};\nint main() {}\n",
+                    &["Outer", "Outer.Inner", "main"][..],
+                ),
+                (
+                    "a.py",
+                    "class Store:\n    class Row:\n        def get(self): pass\ndef f(): pass\n",
+                    &["Store", "Store.Row", "Row.get", "f"],
+                ),
+                (
+                    "a.java",
+                    "package p;\nclass Store {\n  static final int MAX = 1;\n  Store() {}\n  void open() {}\n}\n",
+                    &["p", "Store", "Store.MAX", "Store.Store", "Store.open"],
+                ),
+                (
+                    "a.js",
+                    "class Store {\n  open() {}\n}\nconst api = {\n  get() {},\n};\nconst outer = function same() {\n  function inner() {}\n};\n",
+                    &[
+                        "Store",
+                        "Store.open",
+                        "api",
+                        "api.get",
+                        "outer",
+                        "outer.inner",
+                    ],
+                ),
+                (
+                    "b.js",
+                    "export default class {\n  open() {}\n}\n",
+                    &["open"],
+                ),
+                (
+                    "a.ts",
+                    "namespace ui {\n  interface Area { size(): number }\n}\nabstract class Shape {\n  abstract draw(): void;\n}\n",
+                    &["ui", "ui.Area", "Area.size", "Shape", "Shape.draw"],
+                ),
+                (
+                    "a.tsx",
+                    "class View {\n  render() { return <p/>; }\n}\n",
+                    &["View", "View.render"],
+                ),
+                (
+                    "a.swift",
+                    "extension AppStore {\n  func perform() {}\n  init(x: Int) {}\n}\nprotocol Area {\n  func size()\n}\nextension Grid.Row {\n  func draw() {}\n}\n",
+                    &[
+                        "AppStore",
+                        "AppStore.perform",
+                        "AppStore.init",
+                        "Area",
+                        "Area.size",
+                        "Row",
+                        "Row.draw",
+                    ],
+                ),
+                // No tree-sitter grammar: the name alone.
+                (
+                    "a.rb",
+                    "class Store\n  def open\n  end\nend\n",
+                    &["Store", "open"],
+                ),
+            ] {
+                assert_eq!(qualified(file, text), expected, "{file}");
+            }
         }
 
         /// A Rust `const fn` is a function and not a constant (decision 9 of
