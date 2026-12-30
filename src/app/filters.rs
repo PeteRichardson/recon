@@ -278,6 +278,21 @@ impl App<'_> {
         self.apply_view(cursor_source);
     }
 
+    /// Change how many lead comment lines a code filter keeps (#783), then
+    /// evaluate the file again and say the new count.
+    pub(super) fn change_comment_lines(
+        &mut self,
+        change: impl FnOnce(&mut crate::filter::CommentSetting),
+    ) {
+        let before = self.filters.comment_lines();
+        change(self.filters.comment_setting());
+        let now = self.filters.comment_lines();
+        if now != before {
+            self.refresh_view();
+        }
+        self.report(&format!("comment lines {now}"), false);
+    }
+
     /// Hide mode removed the selected file from the explorer, which moved the
     /// selection to a neighbor (#481): `u`, a peek, or a scan answer while
     /// hide mode is on. The view follows it, as it follows `j`

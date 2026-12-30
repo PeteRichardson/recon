@@ -258,6 +258,9 @@ impl App<'_> {
             Run::CloseReveals => self.close_reveals(),
             Run::Index => self.index_project(),
             Run::ClearIndex => self.clear_index(),
+            Run::CommentLines => argument
+                .parse()
+                .map(|value| self.change_comment_lines(|setting| setting.set(value))),
             Run::Alias => {
                 let (alias, chain) = (command.names[0].to_string(), command.help.to_string());
                 self.run_alias(&alias, &chain, argument)

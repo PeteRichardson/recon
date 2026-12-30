@@ -175,6 +175,7 @@ fn filters_for(startup: &Startup) -> Result<ActiveFilters> {
     let mut filters = ActiveFilters::with_sets(Some(config.filter_palette()), &startup.filter_sets);
     filters.set_background(config.background());
     filters.set_step_limit(config.advanced_step_limit());
+    filters.set_comment_lines(config.comment_lines());
     if let Some(failed) = filters.apply_startup(config).into_iter().next() {
         return Err(eyre!("{failed}"));
     }

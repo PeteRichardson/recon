@@ -245,6 +245,14 @@ scan runs, `D` uses what it found so far and says that the index is not
 complete.
 _Avoid_: tags, tag file, symbol table, workspace index
 
+**Lead comment**:
+The comment lines directly above a code item, and the attribute lines
+(`#[derive(..)]`, a decorator) between them and the item. A blank line or
+a code line stops it. A code filter keeps the first `comment_lines` of
+them as *neighbor lines*; `all` keeps the attribute lines too. Only a
+tree-sitter grammar finds them.
+_Avoid_: doc block, header comment
+
 **End line**:
 The last line of a code item's *extent*, usually the line with its closing
 brace. A code filter keeps the end line of each code item it

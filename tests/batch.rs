@@ -83,6 +83,38 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8 output")
 }
 
+/// #783: `--comment-lines` keeps the lead comment lines above each
+/// function, by count or all; `--no-neighbors` leaves them out.
+#[test]
+fn comment_lines_keeps_the_lead_comment_of_a_code_filter() {
+    let lines = |name: &str, flags: &[&str]| {
+        let dir = fixture(name);
+        let home = dir.join("config");
+        fs::create_dir_all(&home).expect("create config dir");
+        let demo = dir.join("lead.rs");
+        fs::write(&demo, "/// One.\n/// Two.\n#[inline]\nfn one() {\n}\n").expect("write");
+        let mut args = vec!["--set", "code:functions", "--emit", "lines", "-n"];
+        args.extend_from_slice(flags);
+        args.push(demo.to_str().expect("utf-8 path"));
+        let out = recon(&home, &args, b"");
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let (none, err) = lines("comments_none", &[]);
+    assert_eq!(none, "4\tfn one() {\n5\t}\n", "{err}");
+    let (one, err) = lines("comments_one", &["--comment-lines", "1"]);
+    assert_eq!(one, "1\t/// One.\n4\tfn one() {\n5\t}\n", "{err}");
+    let (all, err) = lines("comments_all", &["--comment-lines", "all"]);
+    assert_eq!(
+        all, "1\t/// One.\n2\t/// Two.\n3\t#[inline]\n4\tfn one() {\n5\t}\n",
+        "{err}"
+    );
+    let (off, err) = lines(
+        "comments_off",
+        &["--comment-lines", "all", "--no-neighbors"],
+    );
+    assert_eq!(off, "4\tfn one() {\n", "{err}");
+}
+
 /// #511: batch mode always hides, so `--emit files` lists only the matching
 /// inputs, not every readable one — and `--hide` changes nothing. The list
 /// comes from `--files-from -` (#517).

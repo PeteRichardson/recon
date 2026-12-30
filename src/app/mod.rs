@@ -467,6 +467,7 @@ impl App<'_> {
             ActiveFilters::with_sets(Some(config.filter_palette()), &startup.filter_sets);
         filters.set_background(config.background());
         filters.set_step_limit(config.advanced_step_limit());
+        filters.set_comment_lines(config.comment_lines());
         // `Config::check_sets` refused an unknown name in `startup::start`
         // before the terminal came up; a failure here is a hand-built
         // `Startup` in a test, and the set is left as it was rather than the

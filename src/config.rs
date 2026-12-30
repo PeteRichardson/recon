@@ -589,6 +589,16 @@ pub struct Config {
     #[arg(long = "no-neighbors")]
     pub no_neighbors: bool,
 
+    /// How many lead comment lines a code filter keeps above each code
+    /// item: a count, or `all` (or -1) for the whole comment with its
+    /// attributes (#783). Wins over `[view] comment_lines`; 0 by default.
+    #[arg(
+        long = "comment-lines",
+        value_name = "N|all",
+        allow_hyphen_values = true
+    )]
+    pub comment_lines: Option<crate::filter::CommentLines>,
+
     /// Ignore the views: read the raw lines of each file.
     ///
     /// Batch mode filters and emits the raw lines, not the first view of
@@ -992,6 +1002,8 @@ pub struct LogConfig {
 pub struct ViewConfig {
     /// See [`Config::center_jumps`].
     pub center_jumps: Option<bool>,
+    /// See [`Config::comment_lines`].
+    pub comment_lines: Option<crate::filter::CommentLines>,
     /// See [`Config::minimap`].
     pub minimap: Option<bool>,
     /// See [`Config::scrollbar`].
@@ -2321,6 +2333,7 @@ impl Config {
 
         if let Some(ViewConfig {
             center_jumps,
+            comment_lines,
             minimap,
             scrollbar,
             icons,
@@ -2328,6 +2341,9 @@ impl Config {
         {
             if let Some(center_jumps) = center_jumps {
                 self.center_jumps.get_or_insert(*center_jumps);
+            }
+            if let Some(comment_lines) = comment_lines {
+                self.comment_lines.get_or_insert(*comment_lines);
             }
             if let Some(minimap) = minimap {
                 self.minimap.get_or_insert(*minimap);
@@ -2474,6 +2490,13 @@ impl Config {
     #[must_use]
     pub fn center_jumps(&self) -> bool {
         self.center_jumps.unwrap_or(true)
+    }
+
+    /// How many lead comment lines a code filter keeps (#783): the flag,
+    /// then the file, then 0.
+    #[must_use]
+    pub fn comment_lines(&self) -> crate::filter::CommentLines {
+        self.comment_lines.unwrap_or_default()
     }
 
     /// Whether the file view draws the minimap — on unless the file says
@@ -4786,6 +4809,37 @@ mod tests {
         let mut config = Config::default();
         config.apply(&file);
         assert!(!config.center_jumps(), "the file did not turn it off");
+    }
+
+    #[test]
+    fn comment_lines_is_a_count_or_all_and_a_flag_wins_over_the_file() {
+        use crate::filter::CommentLines;
+        assert_eq!(Config::default().comment_lines(), CommentLines::Count(0));
+
+        for (text, want) in [
+            ("2", CommentLines::Count(2)),
+            ("-1", CommentLines::All),
+            ("\"all\"", CommentLines::All),
+        ] {
+            let name = format!("view-comments-{}.toml", text.trim_matches('"'));
+            let path = fixture(&name, &format!("[view]\ncomment_lines = {text}\n"));
+            let file = load_from(&path).expect("a valid file");
+            let mut config = Config::default();
+            config.apply(&file);
+            assert_eq!(config.comment_lines(), want, "comment_lines = {text}");
+        }
+
+        let path = fixture("view-comments-bad.toml", "[view]\ncomment_lines = -2\n");
+        assert!(load_from(&path).is_err(), "-2 is not a count");
+
+        let path = fixture("view-comments-flag.toml", "[view]\ncomment_lines = 3\n");
+        let file = load_from(&path).expect("a valid file");
+        let mut config = parse_clean(["recon", "--comment-lines", "all"]).expect("a valid flag");
+        config.apply(&file);
+        assert_eq!(config.comment_lines(), CommentLines::All, "the flag wins");
+        let config = parse_clean(["recon", "--comment-lines", "-1"]).expect("-1 is a value");
+        assert_eq!(config.comment_lines(), CommentLines::All);
+        assert!(parse_clean(["recon", "--comment-lines", "x"]).is_err());
     }
 
     #[test]

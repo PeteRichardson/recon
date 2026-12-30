@@ -170,6 +170,12 @@ pub(crate) enum ActionId {
     GlobalToggleHide,
     /// Render neighbor lines bright or dim (ADR 0016).
     GlobalToggleNeighbors,
+    /// Show one more lead comment line above each code item (#783).
+    GlobalCommentsMore,
+    /// Show one lead comment line less (#783).
+    GlobalCommentsLess,
+    /// Show no lead comment lines, or the last count again (#783).
+    GlobalCommentsToggle,
     GlobalZoomView,
     GlobalZoomFocused,
     /// Hide one pane (#300).
@@ -398,6 +404,9 @@ impl ActionId {
             Self::GlobalFilePrev => "global.file.prev",
             Self::GlobalToggleHide => "global.toggle.hide",
             Self::GlobalToggleNeighbors => "global.toggle.neighbors",
+            Self::GlobalCommentsMore => "global.comments.more",
+            Self::GlobalCommentsLess => "global.comments.less",
+            Self::GlobalCommentsToggle => "global.comments.toggle",
             Self::GlobalZoomView => "global.zoom.view",
             Self::GlobalZoomFocused => "global.zoom.focused",
             Self::GlobalHideExplorer => "global.hide.explorer",
@@ -532,6 +541,14 @@ impl ActionId {
         }
     }
 }
+
+/// The actions recon gives no key (#783), each with the scope a key that
+/// a `[keymap]` line gives it works in. The palette runs them too.
+pub(crate) const UNBOUND: &[(Scope, ActionId)] = &[
+    (Scope::Global, ActionId::GlobalCommentsMore),
+    (Scope::Global, ActionId::GlobalCommentsLess),
+    (Scope::Global, ActionId::GlobalCommentsToggle),
+];
 
 /// The compiled-in bindings: scope, key label, action.
 ///
@@ -912,11 +929,12 @@ pub(crate) fn action_named(name: &str) -> Option<ActionId> {
     every_action().find(|action| action.name() == name)
 }
 
-/// The scopes `action` has a `DEFAULT` row in: where its key works, and so
-/// which pane a command palette run of it acts on (#520).
+/// The scopes `action` has a `DEFAULT` or an `UNBOUND` row in: where its
+/// key works, and so which pane a command palette run of it acts on (#520).
 pub(crate) fn scopes_of(action: ActionId) -> Vec<Scope> {
     let mut scopes: Vec<Scope> = Vec::new();
-    for (scope, _, bound) in DEFAULT {
+    let rows = DEFAULT.iter().map(|(scope, _, bound)| (scope, bound));
+    for (scope, bound) in rows.chain(UNBOUND.iter().map(|(scope, bound)| (scope, bound))) {
         if *bound == action && !scopes.contains(scope) {
             scopes.push(*scope);
         }
@@ -924,7 +942,7 @@ pub(crate) fn scopes_of(action: ActionId) -> Vec<Scope> {
     scopes
 }
 
-/// Every action, once each, in `DEFAULT`'s order.
+/// Every action, once each, in `DEFAULT`'s order, then the `UNBOUND` ones.
 ///
 /// `DEFAULT` holds more rows than actions, because many actions carry a
 /// second key and `hit.next`/`hit.prev` each hold a row in two scopes. This
@@ -937,6 +955,7 @@ pub(crate) fn every_action() -> impl Iterator<Item = ActionId> {
             actions.push(*action);
         }
     }
+    actions.extend(UNBOUND.iter().map(|(_, action)| *action));
     actions.into_iter()
 }
 
@@ -1082,8 +1101,8 @@ impl Keymap {
     /// loudly, so no guard lives here — this comment is the warning for
     /// whoever binds an action to different keys per scope next.
     ///
-    /// Every `ActionId` holds at least one `DEFAULT` row, so there is always
-    /// a position to replace.
+    /// An `UNBOUND` action holds no row: its keys go last, in each of its
+    /// scopes.
     fn rebind(&mut self, action: ActionId, labels: &[Label]) {
         let mut replaced: Vec<Scope> = Vec::new();
         let mut entries = Vec::with_capacity(self.entries.len());
@@ -1093,6 +1112,11 @@ impl Keymap {
             } else if !replaced.contains(&scope) {
                 replaced.push(scope);
                 entries.extend(labels.iter().map(|label| (scope, label.clone(), action)));
+            }
+        }
+        for (scope, unbound) in UNBOUND {
+            if *unbound == action && !replaced.contains(scope) {
+                entries.extend(labels.iter().map(|label| (*scope, label.clone(), action)));
             }
         }
         self.entries = entries;
@@ -2135,13 +2159,16 @@ mod tests {
                 labels.push(label);
             }
         }
+        for (_, action) in UNBOUND {
+            expected.entry(action.name()).or_default();
+        }
 
         let parsed_names: std::collections::BTreeSet<&str> =
             parsed.keymap.keys().map(String::as_str).collect();
         let expected_names: std::collections::BTreeSet<&str> = expected.keys().copied().collect();
         assert_eq!(
             parsed_names, expected_names,
-            "the printed action names must match DEFAULT's distinct actions exactly"
+            "the printed action names must match DEFAULT's and UNBOUND's distinct actions exactly"
         );
 
         for (name, labels) in &expected {
@@ -2384,6 +2411,21 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// An action with no default key (#783) has none until a `[keymap]`
+    /// line gives it one, in its global scope.
+    #[test]
+    fn a_keymap_line_gives_an_unbound_action_a_key() {
+        let defaults = Keymap::default();
+        assert_eq!(
+            defaults.labels_for(ActionId::GlobalCommentsMore),
+            Vec::<&str>::new()
+        );
+
+        let (keymap, _) = Keymap::new(&overlay("global.comments.more", &["F7"])).expect("valid");
+        assert_eq!(keymap.labels_for(ActionId::GlobalCommentsMore), vec!["F7"]);
+        assert_eq!(scopes_of(ActionId::GlobalCommentsMore), vec![Scope::Global]);
     }
 
     // ---- reserved keys (#242, #61) --------------------------------------

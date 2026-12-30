@@ -53,6 +53,8 @@ pub(crate) enum Argument {
     /// A value an alias puts into its chain, of no kind Tab completes
     /// (#558).
     Value,
+    /// A count of lead comment lines, or `all` (#783).
+    CommentLines,
 }
 
 /// What running a command does.
@@ -92,6 +94,9 @@ pub(crate) enum Run {
     /// `index.clear`: delete the project index of the open file's project,
     /// on disk too (#743).
     ClearIndex,
+    /// `comments`: set how many lead comment lines a code filter keeps
+    /// (#783).
+    CommentLines,
 }
 
 impl Command {
@@ -111,7 +116,8 @@ impl Command {
             | Run::Write(_)
             | Run::CloseReveals
             | Run::Index
-            | Run::ClearIndex => None,
+            | Run::ClearIndex
+            | Run::CommentLines => None,
         }
     }
 
@@ -144,6 +150,7 @@ impl Command {
             Argument::None => names,
             Argument::Path => format!("{names} <path>"),
             Argument::Number => format!("{names} <n>"),
+            Argument::CommentLines => format!("{names} <n>|all"),
             Argument::SetList => format!("{names} <set>[:<list>]"),
             Argument::Set => format!("{names} <set>"),
             Argument::SetOrAll => format!("{names} <set>|@all"),
@@ -330,6 +337,12 @@ fn build() -> Vec<Command> {
             Argument::None,
             "Delete the index of the project of the open file, on disk too",
             Run::ClearIndex,
+        ),
+        row(
+            &["comments"],
+            Argument::CommentLines,
+            "Keep this many lead comment lines above each code item, or all",
+            Run::CommentLines,
         ),
     ];
     for action in crate::keymap::every_action().filter(|a| is_command(*a)) {

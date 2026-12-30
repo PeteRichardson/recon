@@ -621,6 +621,7 @@ mod index_on_miss;
 mod jump_list;
 mod jumps;
 mod layout;
+mod lead_comments;
 mod logging;
 mod minimap;
 mod mouse;
