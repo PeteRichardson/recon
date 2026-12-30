@@ -19,6 +19,7 @@ fn app_with_a_lead(name: &str) -> App<'static> {
 }
 
 /// The rows hide mode shows.
+#[cfg(feature = "tree-sitter")]
 fn shown(app: &App) -> Vec<usize> {
     app.document.visible().iter().collect()
 }
