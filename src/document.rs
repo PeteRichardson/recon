@@ -1,6 +1,6 @@
 //! The loaded file and what the filters made of it.
 
-use crate::filter::{ActiveFilters, Neighbor, Verdict};
+use crate::filter::{ActiveFilters, CommentLines, Neighbor, Verdict};
 use crate::lines::Lines;
 use crate::syntax::{self, CodeItems, KindSet};
 use crate::visible::Visible;
@@ -225,9 +225,9 @@ impl Document {
         for (total, count) in self.over_limit.iter_mut().zip(block.over_limit) {
             *total += count;
         }
-        self.mark_kept(filters, block.start);
+        let first = self.mark_kept(filters, block.start);
         self.revision = self.revision.wrapping_add(1);
-        self.extend_visible(block.start, filters);
+        self.extend_visible(first);
     }
 
     /// Whether every line has a verdict: no pass is part way.
@@ -269,10 +269,54 @@ impl Document {
     }
 
     /// The lines kept in hide mode for a match's sake, from row `start` on:
-    /// end lines first, then neighbor lines, which do not reach from them.
-    fn mark_kept(&mut self, filters: &ActiveFilters, start: usize) {
+    /// end lines and lead comment lines first, then neighbor lines, which
+    /// do not reach from them. The first row whose verdict can have moved:
+    /// a match reaches back to its neighbor lines and its lead comment.
+    fn mark_kept(&mut self, filters: &ActiveFilters, start: usize) -> usize {
         self.mark_end_lines(filters, start);
+        let lead = self.mark_leads(filters, start);
         self.mark_neighbors(filters, start);
+        let reach = start.saturating_sub(filters.neighbor_reach().before as usize);
+        lead.map_or(reach, |lead| lead.min(reach))
+    }
+
+    /// Make lines of the lead comment above each code item that a code
+    /// filter includes neighbor lines (#783), as `comment_lines` says, for
+    /// the code items from row `start` on. A line with a verdict of its own
+    /// keeps it. The first line it marked, if any.
+    fn mark_leads(&mut self, filters: &ActiveFilters, start: usize) -> Option<usize> {
+        let comment_lines = filters.comment_lines();
+        if comment_lines == CommentLines::Count(0) {
+            return None;
+        }
+        let found = self.code_items.as_deref()?;
+        let keep = filters.end_line_kinds();
+        if keep.is_empty() {
+            return None;
+        }
+        let from = found.leads.partition_point(|lead| lead.row < start);
+        let mut marked = None;
+        for lead in &found.leads[from..] {
+            if lead.row >= self.verdicts.len() {
+                break;
+            }
+            if !matches!(self.verdicts[lead.row], Verdict::Included(_))
+                || !found.kinds[lead.row].intersects(keep)
+            {
+                continue;
+            }
+            let rows: Vec<usize> = match comment_lines {
+                CommentLines::All => (lead.first..lead.row).collect(),
+                CommentLines::Count(count) => lead.comments.iter().copied().take(count).collect(),
+            };
+            for row in rows {
+                if self.verdicts[row] == Verdict::Unmatched {
+                    self.verdicts[row] = Verdict::ContextKeep;
+                    marked.get_or_insert(row);
+                }
+            }
+        }
+        marked
     }
 
     /// Make each unmatched line within reach of an include match a
@@ -333,17 +377,16 @@ impl Document {
             &mut self.verdicts,
             &mut self.over_limit,
         );
-        self.mark_kept(filters, start);
+        let first = self.mark_kept(filters, start);
         self.revision = self.revision.wrapping_add(1);
-        self.extend_visible(start, filters);
+        self.extend_visible(first);
     }
 
-    /// Add to `visible` the rows that verdicts from row `start` on show.
+    /// Add to `visible` the rows that verdicts from row `first` on show:
+    /// the first row `mark_kept` says can have moved.
     ///
-    /// A new match reaches back, so the rows from there are read again.
     /// They only gain lines, so the length says whether the set moved.
-    fn extend_visible(&mut self, start: usize, filters: &ActiveFilters) {
-        let first = start.saturating_sub(filters.neighbor_reach().before as usize);
+    fn extend_visible(&mut self, first: usize) {
         let before = self.visible.len();
         self.visible.truncate(self.visible.rows_before(first));
         self.visible.extend(shown_rows(
@@ -1439,6 +1482,37 @@ mod tests {
         assert_eq!(document.visible(), &[1, 3]);
     }
 
+    /// A code filter keeps the first `comment_lines` comment lines of the
+    /// lead comment above each match as neighbor lines (#783), none by
+    /// default. `all` keeps the whole lead, with its attribute lines.
+    #[cfg(feature = "tree-sitter")]
+    #[test]
+    fn a_code_filter_keeps_the_lead_comment_lines_by_count() {
+        let lines = [
+            "/// One.",
+            "/// Two.",
+            "#[inline]",
+            "/// Three.",
+            "fn draw() {",
+            "}",
+        ];
+        let document = |comment_lines| {
+            let mut filters = functions();
+            filters.set_comment_lines(comment_lines);
+            hidden_file("t.rs", &lines, &filters)
+        };
+        assert_eq!(
+            document(CommentLines::default()).visible(),
+            &[4, 5],
+            "none by default"
+        );
+        assert_eq!(document(CommentLines::Count(2)).visible(), &[0, 1, 4, 5]);
+        assert_eq!(document(CommentLines::Count(5)).visible(), &[0, 1, 3, 4, 5]);
+        let all = document(CommentLines::All);
+        assert_eq!(all.visible(), &[0, 1, 2, 3, 4, 5]);
+        assert_eq!(all.verdicts()[0], Verdict::ContextKeep, "a neighbor line");
+    }
+
     /// A Python end line is the last line of the body, which does not read
     /// as an end: hide mode shows only the code-item line.
     #[test]
@@ -1864,6 +1938,26 @@ mod tests {
             document.take_block(&filters, block);
         }
         assert_eq!(document.verdicts()[3], Verdict::ContextKeep);
+        assert_eq!(document.verdicts(), whole.verdicts());
+    }
+
+    /// A lead comment line in a block before its code item still becomes a
+    /// neighbor line, and hide mode shows it, as `evaluate` does (#783).
+    #[cfg(feature = "tree-sitter")]
+    #[test]
+    fn a_pass_in_blocks_keeps_a_lead_comment_in_an_earlier_block() {
+        let mut filters = functions();
+        filters.set_comment_lines(CommentLines::All);
+        let lines = Lines::from(vec!["// a", "// b", "// c", "fn f() {", "}"]);
+        let mut whole = Document::for_file(Path::new("t.rs"), lines.clone());
+        whole.set_mode(Mode::FilteredOnly);
+        whole.evaluate(&filters);
+        let mut document = Document::for_file(Path::new("t.rs"), lines);
+        document.set_mode(Mode::FilteredOnly);
+        for block in document.begin_pass(&filters).blocks(filters.snapshot(), 2) {
+            document.take_block(&filters, block);
+        }
+        assert_eq!(document.visible(), &[0, 1, 2, 3, 4]);
         assert_eq!(document.verdicts(), whole.verdicts());
     }
 

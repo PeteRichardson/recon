@@ -917,6 +917,22 @@ pub(crate) struct CodeItems {
     /// One entry per named code item, in row order. A line can start more
     /// than one; a code item whose name the scan cannot see has none.
     pub(crate) names: Vec<Name>,
+    /// The lead comment of each code item that has one (#783), in row
+    /// order. Only a tree-sitter grammar finds them.
+    pub(crate) leads: Vec<Lead>,
+}
+
+/// The lead comment of one code item (#783): the comment and attribute
+/// lines directly above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lead {
+    /// The line that starts the code item.
+    pub(crate) row: usize,
+    /// The first line of the lead. Each line from it to `row` is a comment
+    /// line or an attribute line.
+    pub(crate) first: usize,
+    /// The comment lines of the lead, in order, without its attribute lines.
+    pub(crate) comments: Vec<usize>,
 }
 
 /// The name of one code item (#736), so that a code item can be found by
@@ -1289,6 +1305,7 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
         extents,
         keeps_end_lines: !indented,
         names,
+        leads: Vec::new(),
     }
 }
 
@@ -2472,6 +2489,7 @@ int main(void) { return 0; }
     #[cfg(feature = "tree-sitter")]
     mod from_tree {
         use super::*;
+        use crate::syntax::Lead;
 
         /// The code items `code_items` finds in `text`, read from a file named
         /// `name`: from tree-sitter where recon has the grammar.
@@ -2492,6 +2510,50 @@ int main(void) { return 0; }
                 named(&[(0, Kind::Function, "limit"), (1, Kind::Constant, "LIMIT")])
             );
             assert_eq!(items.kinds[0], KindSet::of(&[Kind::Function]));
+        }
+
+        /// The lead comment of a code item (#783) is the run of comment and
+        /// attribute lines directly above it. A blank line or a code line
+        /// stops it, and a comment after code on its line is not one. A
+        /// Rust doc comment, which takes its newline, ends on its own line.
+        #[test]
+        fn a_code_item_has_the_comment_lines_above_it_as_its_lead() {
+            let items = parsed(
+                "a.rs",
+                "\
+use std::fmt;
+// not this one
+
+/// One.
+/// Two.
+#[derive(Debug)]
+// Three.
+struct Point;
+let x = 1; // not a lead
+fn draw() {}
+",
+            );
+            assert_eq!(
+                items.leads,
+                vec![Lead {
+                    row: 7,
+                    first: 3,
+                    comments: vec![3, 4, 6],
+                }]
+            );
+
+            let items = parsed(
+                "a.c",
+                "/* Open\n   the file. */\nint open(void) { return 0; }\n",
+            );
+            assert_eq!(
+                items.leads,
+                vec![Lead {
+                    row: 2,
+                    first: 0,
+                    comments: vec![0, 1],
+                }]
+            );
         }
 
         /// Each Rust code item has the kind #757 gives it, and the name after

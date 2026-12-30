@@ -2,7 +2,7 @@
 //! language recon has a grammar for. A language with no entry in
 //! [`grammar`] keeps the syntect scan.
 
-use super::{CodeItems, Extent, Kind, KindSet, MAX_LINE_BYTES, METHOD_HOLDERS, Name};
+use super::{CodeItems, Extent, Kind, KindSet, Lead, MAX_LINE_BYTES, METHOD_HOLDERS, Name};
 use crate::lines::Lines;
 use crate::views::read::MAX_PREVIEW_BYTES;
 use std::collections::HashMap;
@@ -211,6 +211,8 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
         }
     }
 
+    let lead_rows = LeadRows::of(tree.root_node(), text, lines.len());
+    let mut leads = Vec::new();
     let holders = KindSet::of(&METHOD_HOLDERS);
     let mut kinds = vec![KindSet::EMPTY; lines.len()];
     let mut names = Vec::new();
@@ -249,6 +251,7 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
             item.kind
         };
         kinds[start.row].insert(kind);
+        leads.extend(lead_rows.lead(item.node.start_position().row.min(start.row), start.row));
         // A node that ends at the start of a row, as a C `#define` takes its
         // newline, ends on the row before.
         let end = item.node.end_position();
@@ -278,12 +281,109 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     // An inner extent ends before the one that holds it, or on the same
     // line and starts after it.
     extents.sort_by_key(|extent| (extent.end, std::cmp::Reverse(extent.start)));
+    // Two code items on one line, as a Swift `extension` and its first
+    // member can be, share one lead.
+    leads.sort_by_key(|lead: &Lead| lead.row);
+    leads.dedup_by_key(|lead| lead.row);
     Some(CodeItems {
         kinds,
         extents,
         keeps_end_lines: grammar.keeps_end_lines,
         names: names.into_iter().map(|(_, name)| name).collect(),
+        leads,
     })
+}
+
+/// Which lines hold only a comment, and which hold only an attribute, an
+/// annotation or a decorator: the lines a lead comment (#783) is made of.
+struct LeadRows {
+    comment: Vec<bool>,
+    attribute: Vec<bool>,
+}
+
+impl LeadRows {
+    /// The node kinds that make an attribute line. A comment is any named
+    /// node whose kind ends in `comment`, as each grammar's `extras` name it.
+    const ATTRIBUTES: [&'static str; 5] = [
+        "attribute_item",
+        "inner_attribute_item",
+        "decorator",
+        "marker_annotation",
+        "annotation",
+    ];
+
+    fn of(root: Node<'_>, text: &str, rows: usize) -> Self {
+        let mut found = Self {
+            comment: vec![false; rows],
+            attribute: vec![false; rows],
+        };
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let is_comment = node.is_named() && node.kind().ends_with("comment");
+            if !is_comment && !Self::ATTRIBUTES.contains(&node.kind()) {
+                let mut cursor = node.walk();
+                stack.extend(node.children(&mut cursor));
+                continue;
+            }
+            if !alone_on_its_lines(node, text) {
+                continue;
+            }
+            let marks = if is_comment {
+                &mut found.comment
+            } else {
+                &mut found.attribute
+            };
+            let end = last_row(node).min(rows.saturating_sub(1));
+            if let Some(span) = marks.get_mut(node.start_position().row..=end) {
+                span.fill(true);
+            }
+        }
+        found
+    }
+
+    /// The lead of the code item whose name is on `row` and whose node
+    /// starts on `top`: the comment and attribute lines directly above
+    /// `top`, and the lines from `top` to `row`. `None` when it has no
+    /// comment line.
+    fn lead(&self, top: usize, row: usize) -> Option<Lead> {
+        let mut first = top;
+        while first > 0 && (self.comment[first - 1] || self.attribute[first - 1]) {
+            first -= 1;
+        }
+        let comments: Vec<usize> = (first..row).filter(|&at| self.comment[at]).collect();
+        (!comments.is_empty()).then_some(Lead {
+            row,
+            first,
+            comments,
+        })
+    }
+}
+
+/// Whether nothing but white space is on the lines of `node` before it
+/// and after it.
+fn alone_on_its_lines(node: Node<'_>, text: &str) -> bool {
+    let line_start = node.start_byte() - node.start_position().column;
+    let before = &text[line_start..node.start_byte()];
+    // A Rust doc comment takes its newline.
+    let after = if text[..node.end_byte()].ends_with('\n') {
+        ""
+    } else {
+        text[node.end_byte()..].split('\n').next().unwrap_or("")
+    };
+    before.trim().is_empty() && after.trim().is_empty()
+}
+
+/// The last line of `node`. A node that ends at the start of a line, as a
+/// C `#define` or a Rust doc comment takes its newline, ends on the line
+/// before.
+fn last_row(node: Node<'_>) -> usize {
+    let start = node.start_position().row;
+    let end = node.end_position();
+    if end.column == 0 && end.row > start {
+        end.row - 1
+    } else {
+        end.row
+    }
 }
 
 /// The identifier that names a type: `App` for `&mut App<'_>`, `Rc` for

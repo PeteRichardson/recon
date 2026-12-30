@@ -5,6 +5,7 @@ use super::prompt::{PromptKind, SearchPrompt};
 use super::search::Search;
 use super::viewport::NO_WORD;
 use super::{App, AppState};
+use crate::filter::CommentSetting;
 use crate::views::Extent;
 use crate::widgets::{self, Action, Focus};
 use crossterm::event::KeyCode;
@@ -192,6 +193,9 @@ impl App<'_> {
             A::GlobalFilePrev => self.skip_file(true),
             A::GlobalToggleHide => self.toggle_hiding(),
             A::GlobalToggleNeighbors => self.toggle_dim_neighbors(),
+            A::GlobalCommentsMore => self.change_comment_lines(CommentSetting::more),
+            A::GlobalCommentsLess => self.change_comment_lines(CommentSetting::less),
+            A::GlobalCommentsToggle => self.change_comment_lines(CommentSetting::toggle),
             A::GlobalNextView => self.next_view(),
             A::GlobalFollow => self.toggle_follow(),
             A::GlobalZoomView => self.zoom_file_view(),

@@ -383,6 +383,10 @@ Options:
           With `--emit lines`: leave out the neighbor lines around each match,
           and the end lines of a code filter. The opposite of `--neighbors`, and
           wins over it
+      --comment-lines <N|all>
+          How many lead comment lines a code filter keeps above each code item:
+          a count, or `all` (or -1) for the whole comment with its attributes
+          (#783). Wins over `[view] comment_lines`; 0 by default
       --raw
           Ignore the views: read the raw lines of each file
       --view <NAME>
@@ -1933,6 +1937,29 @@ Python has none. `>` on a start
 or end line reveals the whole code item, and `<` hides it again (see
 [reveals](#filter-sets)).
 
+A code filter can also keep the *lead comment* of each code item it
+matches: the comment lines directly above it, such as a Rust `///` doc
+comment. A blank line or a code line above the item stops the lead
+comment. By default it keeps none. Set a count in `config.toml`, or with
+`--comment-lines`:
+
+```toml
+[view]
+comment_lines = 2   # the first 2 comment lines; "all" (or -1) for all
+```
+
+With a count, recon keeps the first lines of the comment, and no
+attribute lines (`#[derive(..)]`, `@Override`). With `all`, it keeps the
+whole comment and the attribute lines between it and the item. A lead
+comment line is kept as an end line is: `n` and `N` step over it, and
+`--no-neighbors` leaves it out. `:comments <n>|all` sets the count for the
+session. The actions `global.comments.more`, `global.comments.less` and
+`global.comments.toggle` change it by one, or turn it off and on again.
+They have no default key: give them keys in `[keymap]`. `more` at `all`
+does nothing, `less` from `all` goes to the last count, and the toggle from
+0 goes back to the last value (1 at first). Only a tree-sitter grammar
+finds lead comments.
+
 The set starts collapsed as a single `[ ] code` row. `Enter` expands it;
 `Enter` on `functions` narrows a source file to its function lines, coloured,
 with their real line numbers, and every sense works — `m` for "functions with
@@ -3186,6 +3213,7 @@ you may be typing a regular expression: push Esc first.
 | `view <view>` | Show the open file in the view of that name. A view of the file type's cycle steps the cycle there, as `-` does. Any other view, such as a command view that no `[[filetype]]` row names, shows only the open file, until you open another file or push `-` |
 | `include <pattern>`, `exclude <pattern>`, `context <pattern>` | Add a filter of that sense to the scratch set, as `i` or `x` and Enter do in the filter pane, but from any pane. The focus stays where it is |
 | `w <path>`, `w! <path>` | Write the file view's visible lines to the file, as `--emit lines` prints them on quit, and go on working. A relative path resolves against the explorer's folder. `w` refuses a file that exists; `w!` replaces it. Over a preview of a large file, recon reads the whole file in the background first: the status row shows the progress, and Esc stops it with nothing written |
+| `comments <n>\|all` | Keep this many [lead comment](#code-filters) lines above each code item a code filter matches, or `all` with the attribute lines. 0 keeps none |
 | `view.reveal.close.all` | Close every [reveal](#filter-sets) of the open file, so hide mode shows only what the filters keep |
 | `index` | Scan the **project index**: the code items of each source file of the project of the open file, or of the explorer's folder when no file is open. The project is the one `O` finds by the [walk-up](#opening-an-editor). The scan skips what `.gitignore`, `.ignore` and hidden names hide, files that no grammar reads, binary files and files over 10 MiB. `D` uses the index to go to a definition in another file of the project. It runs on threads at low priority, so the view stays quick. The status row shows the progress (`index 1,204/3,880 files`), then the result (`index: 3,880 files (3,880 read), 41,200 code items, 2.1 s`): the files and the code items in the index, and the files that the scan read. A file that no grammar reads counts as read but not as a file of the index, so the files read can be more. `index` during the scan shows the progress. Each project has its own index. recon keeps it for the session, and saves it on disk for the next sessions, in `$XDG_CACHE_HOME/recon/index`, else in `~/Library/Caches/recon/index` on macOS and `~/.cache/recon/index` on other systems. `index` after a scan, or in a new session, starts from that index: `D` can use it at once, and the scan reads only the files that are new or changed since (`index: 3,880 files (12 read), …`) and drops the files that are gone. recon does not use an index that another version of recon saved, and deletes an index that no session saved for 30 days. One scan runs at a time. recon that starts on the root folder of a project — the folder that itself holds the marker, not a folder in it — starts this scan on its own: the status row shows the progress, but no result (`index` during that scan shows the result too). It does not start on a file, on a `--files-from` list or on your home folder. On a project of more than 20,000 files with no saved index, it stops and says `project is large: use :index to scan it`; `index` scans it all. A `D` that finds no definition in the file starts the same scan, by the same rules, when the project of the file has no index and no scan runs. It does not start in a folder with no project marker at or above it. At its end the status row says whether the index has the name, in place of the result. `[index] auto = false` in `config.toml` turns both automatic starts off |
 | `index.clear` | Delete the project index of the project of the open file, in the session and on disk, and stop its scan. The next `index` reads every file again |
@@ -3859,7 +3887,7 @@ needs every line's answer at once — see *Code filters*.
   `CLI > env > file > defaults` precedence chain. The settings so far are
   `background` and `warnings` at the top level, the two editor templates
   below, `[batch] fail_fast`, `[clipboard] command`, `[filters] palette`, `[index] auto`, `[layout] hide_panes`,
-  `[spool] dir`, `[stdin] delete_temp_file`, `[syntax] theme`, `[view] center_jumps`, `[view] minimap`, `[view] scrollbar`, and the action names in
+  `[spool] dir`, `[stdin] delete_temp_file`, `[syntax] theme`, `[view] center_jumps`, `[view] comment_lines`, `[view] minimap`, `[view] scrollbar`, and the action names in
   `[keymap]`; every other key in the file is reported as an unknown key. Settings land one issue at a time
   against github issue #18; see
   `docs/specs/2026-08-22-configuration-mechanism.md` for the rules and the list

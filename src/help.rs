@@ -194,6 +194,21 @@ pub const KEYMAP: &[Section] = &[
                 names: &["global.toggle.neighbors"],
             },
             Binding {
+                keys: &[],
+                action: "Show one more lead comment line above each code item",
+                names: &["global.comments.more"],
+            },
+            Binding {
+                keys: &[],
+                action: "Show one lead comment line less",
+                names: &["global.comments.less"],
+            },
+            Binding {
+                keys: &[],
+                action: "Hide the lead comments, or show them again",
+                names: &["global.comments.toggle"],
+            },
+            Binding {
                 keys: &["!"],
                 action: "Disable every filter, or put them back",
                 names: &["global.filters.disable"],
@@ -846,6 +861,11 @@ fn rows(keymap: &crate::keymap::Keymap) -> Vec<Row<'static>> {
         }
         rows.push(Row::Heading(section.title));
         for binding in section.bindings {
+            // An action with no default key (#783) takes a row only once a
+            // `[keymap]` line gives it one: the overlay has no room to spare.
+            if binding.keys.is_empty() && !binding.names.is_empty() && !is_bound(binding, keymap) {
+                continue;
+            }
             rows.push(Row::Entry {
                 keys: keys_for(binding, keymap, &defaults),
                 action: Cow::Borrowed(binding.action),
@@ -866,6 +886,15 @@ fn rows(keymap: &crate::keymap::Keymap) -> Vec<Row<'static>> {
         }
     }
     rows
+}
+
+/// Whether the keymap in force gives any action of `binding` a key.
+fn is_bound(binding: &Binding, keymap: &crate::keymap::Keymap) -> bool {
+    binding
+        .names
+        .iter()
+        .filter_map(|name| crate::keymap::action_named(name))
+        .any(|action| !keymap.labels_for(action).is_empty())
 }
 
 /// The keys one row shows: its own labels, each replaced by whatever the
@@ -1748,6 +1777,7 @@ mod tests {
         let literal: Vec<String> = KEYMAP
             .iter()
             .flat_map(|section| section.bindings)
+            .filter(|binding| !binding.keys.is_empty() || binding.names.is_empty())
             .map(|binding| binding.keys.join(" / "))
             .collect();
 

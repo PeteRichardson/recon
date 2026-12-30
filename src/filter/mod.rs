@@ -13,6 +13,7 @@
 //! here, so callers name `crate::filter::X` whichever file `X` lives in.
 
 mod advanced;
+mod comment_lines;
 mod matcher;
 mod prefilter;
 mod reference;
@@ -20,6 +21,8 @@ mod require;
 mod sets;
 
 pub use advanced::{DEFAULT_STEP_LIMIT, Engine, LineRegex, Lookaround, OverLimit, PatternError};
+pub use comment_lines::CommentLines;
+pub(crate) use comment_lines::CommentSetting;
 pub use matcher::{Bits, BitsPass, MAX_PATTERNS, Matcher, Owner, ScanOff, ScanStamp};
 pub use reference::{Broken, Expander};
 pub use require::{RequireError, label};
@@ -771,6 +774,10 @@ pub struct ActiveFilters {
     /// Whether a code filter keeps the end lines of its code items (#610).
     /// Only `clear_neighbors` turns it off (#760).
     keep_end_lines: bool,
+    /// How many lines of the lead comment above each code item a code
+    /// filter keeps (#783). `clear_neighbors` keeps none, as it keeps no
+    /// end line.
+    comment_lines: CommentSetting,
 }
 
 /// One pass of verdicts over many lines, from [`ActiveFilters::pass`].
@@ -876,6 +883,7 @@ impl ActiveFilters {
             over_limit: HashMap::new(),
             dim_neighbors: false,
             keep_end_lines: true,
+            comment_lines: CommentSetting::default(),
         }
     }
 
@@ -1711,6 +1719,7 @@ impl ActiveFilters {
             over_limit: self.over_limit.clone(),
             dim_neighbors: self.dim_neighbors,
             keep_end_lines: self.keep_end_lines,
+            comment_lines: self.comment_lines,
         }
     }
 
@@ -1804,6 +1813,22 @@ impl ActiveFilters {
             filter.neighbor = Neighbor::default();
         }
         self.keep_end_lines = false;
+    }
+
+    /// How many lead comment lines a code filter keeps (#783).
+    #[must_use]
+    pub fn comment_lines(&self) -> CommentLines {
+        self.comment_lines.now()
+    }
+
+    /// Set how many lead comment lines a code filter keeps (#783).
+    pub fn set_comment_lines(&mut self, comment_lines: CommentLines) {
+        self.comment_lines.set(comment_lines);
+    }
+
+    /// The count and the steps from it, for the commands that change it.
+    pub(crate) fn comment_setting(&mut self) -> &mut CommentSetting {
+        &mut self.comment_lines
     }
 
     /// Tell the set which background it is drawn on (#231). Only the dim
