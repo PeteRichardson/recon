@@ -65,6 +65,16 @@ fn view_text(app: &mut App) -> String {
 
 fn press(app: &mut App, code: KeyCode) {
     app.handle_event(Event::Key(KeyEvent::from(code)));
+    settled(app);
+}
+
+/// Wait for the file the app is loading, so a test sees the file and not
+/// the placeholder that shows while the read runs (#723).
+fn settled(app: &mut App) {
+    assert!(
+        app.settle(std::time::Duration::from_secs(10)),
+        "the file did not load"
+    );
 }
 
 /// The one line of `Cargo.toml` the view tests look for. A fixture's, not
@@ -132,7 +142,9 @@ fn app_on(name: &str, file: &str) -> App<'static> {
         path: Some(fixture(name).join(file).display().to_string()),
         ..Config::default()
     });
-    App::new(&config)
+    let mut app = App::new(&config);
+    settled(&mut app);
+    app
 }
 
 #[test]
@@ -441,7 +453,9 @@ fn app_on_body(name: &str, body: &str) -> App<'static> {
         path: Some(path.display().to_string()),
         ..Config::default()
     });
-    App::new(&config)
+    let mut app = App::new(&config);
+    settled(&mut app);
+    app
 }
 
 /// Whether the frame shows the horizontal scroll bar's track (`▁`). The

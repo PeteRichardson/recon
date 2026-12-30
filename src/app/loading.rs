@@ -318,6 +318,24 @@ impl App<'_> {
         self.show_contents(path, &Contents::default());
     }
 
+    /// Wait up to `limit` for the view on its way, and show it: say whether
+    /// none is left pending. For tests outside the crate, which have no run
+    /// loop to call `drain_views` and would otherwise race the load (#723).
+    #[doc(hidden)]
+    pub fn settle(&mut self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            self.drain_views();
+            if self.loading.pending.is_none() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Show any answer that has come since the last wake, and say whether
     /// the screen needs drawing: for an answer, or a new spinner frame.
     pub(super) fn drain_views(&mut self) -> bool {
