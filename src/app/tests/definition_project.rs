@@ -323,11 +323,48 @@ fn the_picker_shows_a_method_as_a_method() {
     key(&mut app, KeyCode::Char('D'));
 
     let (rows, _) = list(&mut app, 2);
+    assert!(
+        rows[0].starts_with(" function  src/main.rs:5   "),
+        "{rows:?}"
+    );
+    assert!(
+        rows[1].starts_with(" method    src/shape.rs:2  "),
+        "{rows:?}"
+    );
+}
+
+/// When a definition has a parent, the picker shows the qualified name of
+/// each one, from the file in the view and from the project index (#796).
+/// The words typed match it too.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn the_picker_shows_and_matches_the_qualified_name() {
+    let root = project("definition_project_parents");
+    put(
+        &root,
+        "src/main.rs",
+        "fn main() {\n    area();\n}\nimpl Square {\n    fn area(&self) {}\n}\n",
+    );
+    put(
+        &root,
+        "src/shape.rs",
+        "impl Shape for Circle {\n    fn area(&self) {}\n}\n",
+    );
+    let mut app = indexed(&root, "src/main.rs");
+    cursor_to(&mut app, 1, 4);
+
+    key(&mut app, KeyCode::Char('D'));
+
+    let circle = " method  src/shape.rs:2  <Circle as Shape>::area  fn area(&self) {}";
+    let (rows, _) = list(&mut app, 2);
     assert_eq!(
         rows,
         [
-            " function  src/main.rs:5   fn area() {}",
-            " method    src/shape.rs:2  fn area(&self) {}",
+            " method  src/main.rs:5   Square::area             fn area(&self) {}",
+            circle,
         ]
     );
+
+    typed(&mut app, "circle");
+    assert_eq!(list(&mut app, 1).0, [circle]);
 }

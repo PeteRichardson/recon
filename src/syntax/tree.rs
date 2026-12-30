@@ -24,6 +24,8 @@ struct Grammar {
     keeps_end_lines: bool,
     /// Whether a def or class can have a docstring in its lead (#788).
     docstrings: bool,
+    /// What the language puts between a parent and a name in it (#796).
+    separator: &'static str,
 }
 
 impl Grammar {
@@ -48,12 +50,14 @@ impl Grammar {
             name,
             keeps_end_lines: true,
             docstrings: false,
+            separator: ".",
         }
     }
 }
 
-static RUST: LazyLock<Grammar> = LazyLock::new(|| {
-    Grammar::new(
+static RUST: LazyLock<Grammar> = LazyLock::new(|| Grammar {
+    separator: "::",
+    ..Grammar::new(
         tree_sitter_rust::LANGUAGE.into(),
         include_str!("queries/rust.scm"),
     )
@@ -67,8 +71,9 @@ static C: LazyLock<Grammar> = LazyLock::new(|| {
 });
 
 /// C++ has each C code item, so its query is the C query and then its own.
-static CPP: LazyLock<Grammar> = LazyLock::new(|| {
-    Grammar::new(
+static CPP: LazyLock<Grammar> = LazyLock::new(|| Grammar {
+    separator: "::",
+    ..Grammar::new(
         tree_sitter_cpp::LANGUAGE.into(),
         concat!(
             include_str!("queries/c.scm"),
@@ -224,15 +229,7 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
     let mut names = Vec::new();
     let mut extents = Vec::new();
     for item in &items {
-        // A function that is the value of a function or a method, as in
-        // JavaScript `var f = function g() {}`, is that one code item.
-        if item.kind == Kind::Function
-            && item
-                .node
-                .parent()
-                .and_then(|parent| by_node.get(&parent.id()))
-                .is_some_and(|&at| matches!(items[at].kind, Kind::Function | Kind::Method))
-        {
+        if is_value(item, &items, &by_node) {
             continue;
         }
         let start = item.name.unwrap_or(item.node).start_position();
@@ -245,9 +242,7 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
         // class, as `Db::open` is. A function in a C++ namespace has the
         // same form, `store::open`, and is a method too: the tree does not
         // tell a class from a namespace.
-        let qualified = name
-            .and_then(|name| name.parent())
-            .is_some_and(|parent| parent.kind() == "qualified_identifier");
+        let qualified = name.and_then(qualified).is_some();
         let kind = if item.kind == Kind::Function
             && (qualified
                 || holder(item.node, &by_node).is_some_and(|at| holders.contains(items[at].kind)))
@@ -288,6 +283,9 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
                     row: start.row,
                     kind,
                     text: name_text(name, text).to_owned(),
+                    parent: parent(item, &items, &by_node, text)
+                        .map(|parent| parent + grammar.separator)
+                        .unwrap_or_default(),
                 },
             ));
         }
@@ -459,9 +457,11 @@ fn head(mut node: Node<'_>) -> Option<Node<'_>> {
     loop {
         node = match node.kind() {
             _ if !node.is_named() => return Some(node),
-            "reference_type" | "pointer_type" | "generic_type" => {
-                node.child_by_field_name("type")?
-            }
+            "reference_type" | "generic_type" => node.child_by_field_name("type")?,
+            // A Go pointer type gives its type no field.
+            "pointer_type" => node
+                .child_by_field_name("type")
+                .or_else(|| node.named_child(0))?,
             "scoped_type_identifier" | "scoped_identifier" => node.child_by_field_name("name")?,
             "pointer_declarator"
             | "function_declarator"
@@ -552,4 +552,62 @@ fn dead(node: Node<'_>, text: &str) -> bool {
 fn holder(node: Node<'_>, by_node: &HashMap<usize, usize>) -> Option<usize> {
     std::iter::successors(node.parent(), Node::parent)
         .find_map(|node| by_node.get(&node.id()).copied())
+}
+
+/// Whether `item` is a function that is the value of a function or a
+/// method, as in JavaScript `var f = function g() {}`: the two are one code
+/// item, `f`.
+fn is_value(item: &Item<'_>, items: &[Item<'_>], by_node: &HashMap<usize, usize>) -> bool {
+    item.kind == Kind::Function
+        && item
+            .node
+            .parent()
+            .and_then(|parent| by_node.get(&parent.id()))
+            .is_some_and(|&at| matches!(items[at].kind, Kind::Function | Kind::Method))
+}
+
+/// The C++ qualified name, `Db::open`, that ends in the identifier `name`.
+fn qualified(name: Node<'_>) -> Option<Node<'_>> {
+    name.parent()
+        .filter(|parent| parent.kind() == "qualified_identifier")
+}
+
+/// The parent of `item` in its qualified name (#796): the nearest code item
+/// around it that has a name. In a Rust `impl Widget for App` that is
+/// `<App as Widget>`. A C++ name can give its parent itself, as `Db::open`
+/// does, and a Go method gives it as the type of its receiver.
+fn parent(
+    item: &Item<'_>,
+    items: &[Item<'_>],
+    by_node: &HashMap<usize, usize>,
+    text: &str,
+) -> Option<String> {
+    let scope = item
+        .name
+        .and_then(head)
+        .and_then(qualified)
+        .and_then(|qualified| qualified.child_by_field_name("scope"));
+    if let Some(scope) = scope {
+        return Some(name_text(head(scope)?, text).to_owned());
+    }
+    if let Some(receiver) = item.node.child_by_field_name("receiver") {
+        let of_type = receiver
+            .named_children(&mut receiver.walk())
+            .find_map(|parameter| parameter.child_by_field_name("type"))?;
+        return Some(name_text(head(of_type)?, text).to_owned());
+    }
+    let mut around = holder(item.node, by_node)?;
+    while items[around].name.is_none() || is_value(&items[around], items, by_node) {
+        around = holder(items[around].node, by_node)?;
+    }
+    let around = &items[around];
+    let name = name_text(head(around.name?)?, text);
+    let of_trait = (around.node.kind() == "impl_item")
+        .then(|| around.node.child_by_field_name("trait"))
+        .flatten()
+        .and_then(head);
+    Some(match of_trait {
+        Some(of_trait) => format!("<{name} as {}>", name_text(of_trait, text)),
+        None => name.to_owned(),
+    })
 }

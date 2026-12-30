@@ -35,6 +35,8 @@ pub(crate) struct Entry {
     pub(crate) path: PathBuf,
     pub(crate) row: usize,
     pub(crate) kind: Kind,
+    /// See [`Name::parent`].
+    pub(crate) parent: String,
 }
 
 /// What the scan of one file found: the stamp the file had when it was
@@ -61,6 +63,28 @@ pub(crate) struct Index {
     /// The files that hold a code item of each name, by the number of the
     /// name.
     holders: Vec<Holders>,
+    parents: Parents,
+}
+
+/// The parents of the code items (#796), each one time, by its number.
+#[derive(Default)]
+struct Parents {
+    texts: Vec<Arc<str>>,
+    numbers: HashMap<Arc<str>, u32>,
+}
+
+impl Parents {
+    /// The number of the parent `text`. A new parent gets the next number.
+    fn number(&mut self, text: &str) -> u32 {
+        if let Some(&number) = self.numbers.get(text) {
+            return number;
+        }
+        let number = u32::try_from(self.texts.len()).expect("fewer than 2^32 parents");
+        let text: Arc<str> = text.into();
+        self.texts.push(Arc::clone(&text));
+        self.numbers.insert(text, number);
+        number
+    }
 }
 
 /// One file of the index, and the stamp it had when the index read it.
@@ -92,6 +116,9 @@ struct Item {
     kind: Kind,
     /// The number of the item's name.
     name: u32,
+    /// The number of its parent in [`Index::parents`]. No parent, the empty
+    /// text, has a number too.
+    parent: u32,
 }
 
 /// The files that hold a code item of one name, each file one time. Most
@@ -181,6 +208,7 @@ impl Index {
                         path: file.path.clone(),
                         row: item.row as usize,
                         kind: item.kind,
+                        parent: self.parents.texts[item.parent as usize].to_string(),
                     })
             })
             .collect();
@@ -228,6 +256,7 @@ impl Index {
                                 .expect("a row of a file of 10 MiB or less"),
                             kind: name.kind,
                             name: number,
+                            parent: self.parents.number(&name.parent),
                         }
                     })
                     .collect(),

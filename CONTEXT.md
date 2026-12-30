@@ -216,6 +216,20 @@ one kind of code item in a source file, such as functions or impls. The
 parser or the colour grammar of the file finds the lines, not a pattern.
 _Avoid_: outline filter, symbol filter
 
+**Parent** (of a code item):
+The nearest code item around it that has a name. A method defined outside its
+class, as C++ `Db::open` and a Go method are, has the class or the type of its
+receiver as its parent. In a Rust `impl Widget for App` the parent is
+`<App as Widget>`. A code item at the top of a file has none, and nor does one
+in a language that recon has no parser for.
+_Avoid_: container, scope (that is the grammar's word), owner
+
+**Qualified name** (of a code item):
+Its *parent*, the separator of the language, and its name: `App::draw`,
+`AppStore.perform`. Only the nearest parent is in it. The list that `D` opens
+shows it.
+_Avoid_: full name, path
+
 **Extent** (of a code item):
 The lines of one code item, from the line that starts it to its *end line*.
 A code item with no body, such as a method signature in an interface, has

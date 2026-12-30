@@ -1,6 +1,7 @@
 //! The definition picker's list (#740): the definitions of a name, drawn
 //! above the bottom row as the command palette's list is, each with its
-//! kind, its place and its line.
+//! kind, its place, its qualified name when one has a parent (#796), and its
+//! line.
 
 use super::App;
 use super::palette::list_height;
@@ -53,13 +54,26 @@ impl App<'_> {
             .map(|choice| choice.place.width())
             .max()
             .unwrap_or(0);
+        let name_width = picker
+            .choices
+            .iter()
+            .map(|choice| choice.name.width())
+            .max()
+            .unwrap_or(0);
         let shown = &matching[picker.top..picker.top + height];
         for (y, &index) in (list.y..).zip(shown) {
             let choice = &picker.choices[index];
             let pad = " ".repeat(place_width - choice.place.width());
+            let name = if picker.qualified {
+                let pad = " ".repeat(name_width - choice.name.width());
+                format!("{}{pad}  ", choice.name)
+            } else {
+                String::new()
+            };
             let line = Line::from(vec![
                 Span::raw(format!(" {:kind_width$}  ", choice.kind.singular())),
                 Span::raw(format!("{}{pad}  ", choice.place)),
+                Span::raw(name),
                 Span::raw(choice.text.as_str()),
             ]);
             buf.set_line(list.x, y, &line, list.width);

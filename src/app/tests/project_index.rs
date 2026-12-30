@@ -89,6 +89,7 @@ fn the_index_finds_a_definition_in_another_file() {
             path: root.join("src/lib.rs"),
             row: 0,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
 }
@@ -116,6 +117,7 @@ fn the_index_finds_a_class_in_a_cpp_header() {
             path: root.join("include/store.h"),
             row: 2,
             kind: Kind::Class,
+            parent: String::new(),
         }]
     );
 }
@@ -204,6 +206,7 @@ fn the_scan_reads_only_source_files() {
             path: root.join("bin/tool"),
             row: 1,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
 }
@@ -387,6 +390,7 @@ fn a_lookup_reads_a_changed_file_again() {
             path: root.join("src/lib.rs"),
             row: 2,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
     let shape = app.project_definitions("Shape").expect("an index");
@@ -426,6 +430,7 @@ fn a_name_that_left_every_file_comes_back() {
             path: root.join("src/main.rs"),
             row: 4,
             kind: Kind::Struct,
+            parent: String::new(),
         }]
     );
 }

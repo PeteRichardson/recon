@@ -58,6 +58,7 @@ fn a_new_session_takes_up_the_saved_index() {
             path: root.join("src/lib.rs"),
             row: 0,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
     let report = finish_index(&mut app);
@@ -95,6 +96,7 @@ fn a_changed_file_is_read_again() {
             path: root.join("src/lib.rs"),
             row: 3,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
 }
@@ -141,8 +143,41 @@ fn a_new_file_is_read() {
             path: root.join("src/extra.rs"),
             row: 0,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
+}
+
+/// The index has the parent of each code item, and a saved index keeps it
+/// (#796).
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn a_saved_index_keeps_the_parents() {
+    let root = project("index_cache_parents");
+    put(
+        &root,
+        "src/lib.rs",
+        "impl App {\n    fn draw() {}\n}\nimpl Area for App {\n    fn draw() {}\n}\nfn draw() {}\n",
+    );
+    let cache = fixture_dir("index_cache_parents_cache");
+    let main = root.join("src/main.rs");
+    let parents = |app: &mut App| -> Vec<String> {
+        app.project_definitions("draw")
+            .expect("an index")
+            .entries
+            .into_iter()
+            .map(|entry| entry.parent)
+            .collect()
+    };
+
+    let (_, mut first) = index_again(&main, &cache);
+    assert_eq!(parents(&mut first), ["App::", "<App as Area>::", ""]);
+
+    let mut app = app_cached(&main, &cache);
+    run(&mut app, "index");
+    assert_eq!(parents(&mut app), ["App::", "<App as Area>::", ""]);
+    let report = finish_index(&mut app);
+    assert!(report.contains("(0 read)"), "{report}");
 }
 
 /// The index that another build of recon saved is not used, because a new
@@ -191,8 +226,11 @@ fn a_saved_index_with_bad_bytes_is_not_used() {
     let cut = good[..good.len() - 1].to_vec();
     let longer = [good.as_slice(), &[0]].concat();
     let other = b"not an index".to_vec();
+    // The format number is after the magic. Format 1 had no parents (#796).
+    let mut old_format = good.clone();
+    old_format[8..12].copy_from_slice(&1_u32.to_le_bytes());
 
-    for bad in [cut, longer, other] {
+    for bad in [cut, longer, other, old_format] {
         fs::write(&saved, &bad).expect("write bad bytes");
 
         let (report, _) = index_again(&main, &cache);
@@ -303,6 +341,7 @@ fn the_scan_on_threads_reads_only_what_changed() {
             path: root.join("src/lib.rs"),
             row: 3,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
 }

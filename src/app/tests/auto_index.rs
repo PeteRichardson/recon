@@ -90,6 +90,7 @@ fn recon_started_on_a_project_root_indexes_the_project() {
             path: root.join("src/lib.rs"),
             row: 0,
             kind: Kind::Function,
+            parent: String::new(),
         }]
     );
 }
