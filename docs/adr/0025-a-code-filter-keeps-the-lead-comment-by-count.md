@@ -15,8 +15,13 @@ belongs to an item without a guess from the text.
 
 - **The lead comment** of a code item is the comment-only and
   attribute-only lines directly above it. A blank line or a line with code
-  stops it. Only a tree-sitter grammar finds it; Python docstrings and the
-  syntect languages are #784.
+  stops it. Only a tree-sitter grammar finds it; the syntect languages are
+  #789.
+- **A Python docstring is part of the lead** (#788), although it is under
+  the `def` or `class` line: the string that is the first statement of the
+  body. It gets a full count of its own, beside the `#` comment above. A
+  line with only the opening quotes does not count, and the closing one
+  shows only at `all`.
 - **A count says how much a code filter keeps:** `comment_lines` 0 (the
   default) keeps none, N keeps the first N comment lines, and `all` (or -1)
   keeps the whole lead comment and its attribute lines. A count never keeps

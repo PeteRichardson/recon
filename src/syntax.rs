@@ -933,6 +933,21 @@ pub(crate) struct Lead {
     pub(crate) first: usize,
     /// The comment lines of the lead, in order, without its attribute lines.
     pub(crate) comments: Vec<usize>,
+    /// The docstring under a Python def or class (#788).
+    pub(crate) docstring: Option<Docstring>,
+}
+
+/// The docstring of a Python code item (#788): the string that is the
+/// first statement of its body, on the lines after the code item's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Docstring {
+    /// The first line of the string.
+    pub(crate) first: usize,
+    /// The last line of the string.
+    pub(crate) last: usize,
+    /// The lines that a count counts, in order: each line but one with
+    /// only the opening or the closing quotes.
+    pub(crate) counted: Vec<usize>,
 }
 
 /// The name of one code item (#736), so that a code item can be found by
@@ -2539,6 +2554,7 @@ fn draw() {}
                     row: 7,
                     first: 3,
                     comments: vec![3, 4, 6],
+                    docstring: None,
                 }]
             );
 
@@ -2552,7 +2568,62 @@ fn draw() {}
                     row: 2,
                     first: 0,
                     comments: vec![0, 1],
+                    docstring: None,
                 }]
+            );
+        }
+
+        /// A Python def or class with a docstring (#788) has it in its
+        /// lead, also with no comment above. A line with only the quotes
+        /// does not count. A string that is not the first statement, and
+        /// a module docstring, are not docstrings of a code item.
+        #[test]
+        fn a_python_docstring_is_in_the_lead() {
+            let items = parsed(
+                "a.py",
+                "\
+\"\"\"Module.\"\"\"
+# Opens it.
+def open(path):
+    \"\"\"
+    Open the file.
+
+    Return it.
+    \"\"\"
+    return path
+
+class Shape:
+    \"\"\"One line.\"\"\"
+
+def close():
+    x = 1
+    \"\"\"Not a docstring.\"\"\"
+",
+            );
+            assert_eq!(
+                items.leads,
+                vec![
+                    Lead {
+                        row: 2,
+                        first: 1,
+                        comments: vec![1],
+                        docstring: Some(Docstring {
+                            first: 3,
+                            last: 7,
+                            counted: vec![4, 5, 6],
+                        }),
+                    },
+                    Lead {
+                        row: 10,
+                        first: 10,
+                        comments: vec![],
+                        docstring: Some(Docstring {
+                            first: 11,
+                            last: 11,
+                            counted: vec![11],
+                        }),
+                    },
+                ]
             );
         }
 

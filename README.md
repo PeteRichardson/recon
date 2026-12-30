@@ -1960,6 +1960,13 @@ does nothing, `less` from `all` goes to the last count, and the toggle from
 0 goes back to the last value (1 at first). Only a tree-sitter grammar
 finds lead comments.
 
+In Python, the same count also keeps the *docstring* of each `def` and
+`class`, under its first line. The docstring gets a full count of its own,
+separate from the `#` comment above. A line with only the opening `"""`
+shows but does not count, so a count of 1 shows it and the first text
+line. The closing `"""` line shows only with `all`. A module docstring is
+not kept.
+
 The set starts collapsed as a single `[ ] code` row. `Enter` expands it;
 `Enter` on `functions` narrows a source file to its function lines, coloured,
 with their real line numbers, and every sense works — `m` for "functions with
