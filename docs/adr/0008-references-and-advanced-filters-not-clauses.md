@@ -57,5 +57,5 @@ and still on inside the group, and a group cannot be saved in one set's file.
   backtracks too much from stalling a large file. The limit is for the whole
   search of a line, not for each start position (#551). It counts backtracks
   only, not characters read forward: a pattern with no `^` that starts with
-  `.*` can still read a long line once from each start position, and no
-  step limit stops that.
+  `(?=.*` can still read a long line once from each start position, and no
+  step limit stops that. The filter editor shows a hint for this shape (#552).

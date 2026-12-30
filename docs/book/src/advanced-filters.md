@@ -67,9 +67,10 @@ not for each position where a match can start. The limit is a count of
 steps, not a time, so a line gives the same result on each computer.
 
 A step is one backtrack. Oniguruma does not count the characters it reads
-forward. Thus a pattern with no `^` that starts with `.*`, for example
+forward. Thus a pattern with no `^` that starts with `(?=.*`, for example
 `(?=.*a)(?=.*b)`, can still be slow on a very long line that has no `b`.
 Start such a pattern with `^`, so that Oniguruma tries only one position.
+The filter editor shows a hint when a pattern has this shape.
 
 For the decision to use references and a second engine in place of a
 language of clauses, see

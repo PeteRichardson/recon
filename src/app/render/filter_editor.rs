@@ -37,6 +37,9 @@ const MODEL_ROWS: u16 = 2;
 /// start in one column.
 const LABEL_WIDTH: usize = 13;
 
+/// Under an advanced pattern that is slow only because it has no `^` (#552).
+const ADD_ANCHOR: &str = "⚠ slow on long lines: add ^ at the start";
+
 /// Before an example that is not a line of the file (#318).
 const NOT_IN_FILE: &str = "example, not in the file: ";
 
@@ -213,23 +216,37 @@ impl FilterEditor {
                 Style::default().fg(Color::DarkGray),
             );
         }
-        // The error row, or what the pattern's references expand to (#473)
-        // when there is no error to give.
+        // The last row: the error, or with none, the slow-pattern hint and
+        // what the pattern's references expand to (#473).
+        let grey = Style::default().fg(Color::DarkGray);
+        let red = Style::default().fg(Color::Red);
         let last = match (&self.error, &self.expansion) {
-            (Some(error), _) => Some((error.clone(), Style::default().fg(Color::Red))),
-            (None, Some(Ok(expanded))) => Some((
-                format!("expands to: {expanded}"),
-                Style::default().fg(Color::DarkGray),
-            )),
-            (None, Some(Err(broken))) => {
-                Some((format!("⚠ {broken}"), Style::default().fg(Color::Red)))
+            (Some(error), _) => vec![Span::styled(error.clone(), red)],
+            (None, Some(Err(broken))) => vec![Span::styled(format!("⚠ {broken}"), red)],
+            (None, expansion) => {
+                let mut spans = Vec::new();
+                if self.is_slow_without_anchor() {
+                    spans.push(Span::styled(ADD_ANCHOR, Style::default().fg(Color::Yellow)));
+                }
+                if let Some(Ok(expanded)) = expansion {
+                    if !spans.is_empty() {
+                        spans.push(Span::styled(" · ", grey));
+                    }
+                    spans.push(Span::styled(format!("expands to: {expanded}"), grey));
+                }
+                spans
             }
-            (None, None) => None,
         };
-        if let Some((text, style)) = last
-            && inner.height >= rows
-        {
-            buf.set_stringn(x, inner.y + rows - 1, text, usize::from(width), style);
+        if inner.height >= rows {
+            Line::from(last).render(
+                Rect {
+                    x,
+                    y: inner.y + rows - 1,
+                    width,
+                    height: 1,
+                },
+                buf,
+            );
         }
     }
 

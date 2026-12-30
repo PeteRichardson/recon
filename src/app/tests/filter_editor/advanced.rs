@@ -75,3 +75,34 @@ fn the_filter_row_counts_the_lines_over_the_step_limit() {
     let screen = rendered(&mut app);
     assert!(screen.contains("[adv] ⚠ 2 lines"), "{screen}");
 }
+
+/// What the panel says of an advanced pattern that is slow on long lines
+/// (#552).
+const SLOW: &str = "slow on long lines: add ^ at the start";
+
+#[test]
+fn an_advanced_pattern_with_no_anchor_shows_the_slow_hint() {
+    let mut app = app_over_file("editor_slow_hint", "a b\nb a\na\n");
+    open_editor(&mut app);
+    ctrl(&mut app, KeyCode::Char('e'));
+    typed(&mut app, "(?=.*a)(?=.*b)");
+    assert_eq!(editor(&app).matches, 2);
+    let screen = rendered(&mut app);
+    assert!(screen.contains(SLOW), "{screen}");
+
+    key(&mut app, KeyCode::Home);
+    typed(&mut app, "^");
+    assert_eq!(editor(&app).matches, 2);
+    let screen = rendered(&mut app);
+    assert!(!screen.contains(SLOW), "{screen}");
+}
+
+#[test]
+fn a_standard_pattern_shows_no_slow_hint() {
+    let mut app = app_over_file("editor_slow_hint_standard", "a foo\n");
+    open_editor(&mut app);
+    typed(&mut app, ".*foo");
+    assert_eq!(editor(&app).matches, 1);
+    let screen = rendered(&mut app);
+    assert!(!screen.contains(SLOW), "{screen}");
+}

@@ -785,6 +785,11 @@ impl FilterEditor {
         }
     }
 
+    /// Whether the panel tells the user to add a `^` (#552).
+    pub(super) fn is_slow_without_anchor(&self) -> bool {
+        matches!(&self.regex, Some(LineRegex::Advanced(regex)) if regex.is_slow_without_anchor())
+    }
+
     /// Whether the highlight's pattern matches line `index`. No pattern
     /// matches nothing, as no line is highlighted.
     fn matches_line(&self, index: usize) -> bool {
