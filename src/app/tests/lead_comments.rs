@@ -101,3 +101,28 @@ fn the_commands_are_in_the_catalog() {
         );
     }
 }
+
+/// A Python docstring (#788) shows under its def by the same count, and
+/// the comment above gets its own full count. The line with only the
+/// opening quotes does not count; the closing one shows only at `all`.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn a_python_docstring_shows_by_the_count() {
+    let mut app = app_over_source(
+        "lead_docstring",
+        "lead.py",
+        "# a\n# b\ndef f():\n    \"\"\"\n    One.\n    Two.\n    \"\"\"\n    return 1\n",
+    );
+    app.filters.add_code_item(Kind::Function);
+    app.refresh_view();
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Char('u'));
+    assert_eq!(shown(&app), [2], "none by default");
+
+    run(&mut app, "comments 1");
+    assert_eq!(shown(&app), [0, 2, 3, 4]);
+    run(&mut app, "comments 2");
+    assert_eq!(shown(&app), [0, 1, 2, 3, 4, 5]);
+    run(&mut app, "comments all");
+    assert_eq!(shown(&app), [0, 1, 2, 3, 4, 5, 6]);
+}

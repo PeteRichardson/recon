@@ -305,10 +305,24 @@ impl Document {
             {
                 continue;
             }
-            let rows: Vec<usize> = match comment_lines {
+            let mut rows: Vec<usize> = match comment_lines {
                 CommentLines::All => (lead.first..lead.row).collect(),
                 CommentLines::Count(count) => lead.comments.iter().copied().take(count).collect(),
             };
+            // A docstring shows from its first line to its last counted
+            // one, by a full count of its own (#788).
+            if let Some(doc) = &lead.docstring {
+                let last = match comment_lines {
+                    CommentLines::All => Some(doc.last),
+                    CommentLines::Count(count) => count
+                        .min(doc.counted.len())
+                        .checked_sub(1)
+                        .map(|at| doc.counted[at]),
+                };
+                if let Some(last) = last {
+                    rows.extend(doc.first..=last);
+                }
+            }
             for row in rows {
                 if self.verdicts[row] == Verdict::Unmatched {
                     self.verdicts[row] = Verdict::ContextKeep;

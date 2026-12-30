@@ -115,6 +115,36 @@ fn comment_lines_keeps_the_lead_comment_of_a_code_filter() {
     assert_eq!(off, "4\tfn one() {\n", "{err}");
 }
 
+/// #788: `--comment-lines` also keeps the docstring of a Python def, and
+/// `--no-neighbors` takes it away.
+#[cfg(feature = "tree-sitter")]
+#[test]
+fn comment_lines_keeps_a_python_docstring() {
+    let lines = |name: &str, flags: &[&str]| {
+        let dir = fixture(name);
+        let home = dir.join("config");
+        fs::create_dir_all(&home).expect("create config dir");
+        let demo = dir.join("lead.py");
+        fs::write(
+            &demo,
+            "def one():\n    \"\"\"One.\n    Two.\"\"\"\n    pass\n",
+        )
+        .expect("write");
+        let mut args = vec!["--set", "code:functions", "--emit", "lines", "-n"];
+        args.extend_from_slice(flags);
+        args.push(demo.to_str().expect("utf-8 path"));
+        let out = recon(&home, &args, b"");
+        (text(&out.stdout), text(&out.stderr))
+    };
+    let (one, err) = lines("docstring_one", &["--comment-lines", "1"]);
+    assert_eq!(one, "1\tdef one():\n2\t    \"\"\"One.\n", "{err}");
+    let (off, err) = lines(
+        "docstring_off",
+        &["--comment-lines", "all", "--no-neighbors"],
+    );
+    assert_eq!(off, "1\tdef one():\n", "{err}");
+}
+
 /// #511: batch mode always hides, so `--emit files` lists only the matching
 /// inputs, not every readable one — and `--hide` changes nothing. The list
 /// comes from `--files-from -` (#517).

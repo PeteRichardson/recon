@@ -2,7 +2,9 @@
 //! language recon has a grammar for. A language with no entry in
 //! [`grammar`] keeps the syntect scan.
 
-use super::{CodeItems, Extent, Kind, KindSet, Lead, MAX_LINE_BYTES, METHOD_HOLDERS, Name};
+use super::{
+    CodeItems, Docstring, Extent, Kind, KindSet, Lead, MAX_LINE_BYTES, METHOD_HOLDERS, Name,
+};
 use crate::lines::Lines;
 use crate::views::read::MAX_PREVIEW_BYTES;
 use std::collections::HashMap;
@@ -20,6 +22,8 @@ struct Grammar {
     /// Whether the last line of a code item closes it, as a brace does: see
     /// [`CodeItems::keeps_end_lines`].
     keeps_end_lines: bool,
+    /// Whether a def or class can have a docstring in its lead (#788).
+    docstrings: bool,
 }
 
 impl Grammar {
@@ -43,6 +47,7 @@ impl Grammar {
             kinds,
             name,
             keeps_end_lines: true,
+            docstrings: false,
         }
     }
 }
@@ -75,6 +80,7 @@ static CPP: LazyLock<Grammar> = LazyLock::new(|| {
 static PYTHON: LazyLock<Grammar> = LazyLock::new(|| Grammar {
     // No line closes a Python code item.
     keeps_end_lines: false,
+    docstrings: true,
     ..Grammar::new(
         tree_sitter_python::LANGUAGE.into(),
         include_str!("queries/python.scm"),
@@ -251,7 +257,16 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
             item.kind
         };
         kinds[start.row].insert(kind);
-        leads.extend(lead_rows.lead(item.node.start_position().row.min(start.row), start.row));
+        let docstring = if grammar.docstrings {
+            docstring(item.node, lines, start.row)
+        } else {
+            None
+        };
+        leads.extend(lead_rows.lead(
+            item.node.start_position().row.min(start.row),
+            start.row,
+            docstring,
+        ));
         // A node that ends at the start of a row, as a C `#define` takes its
         // newline, ends on the row before.
         let end = item.node.end_position();
@@ -343,20 +358,63 @@ impl LeadRows {
 
     /// The lead of the code item whose name is on `row` and whose node
     /// starts on `top`: the comment and attribute lines directly above
-    /// `top`, and the lines from `top` to `row`. `None` when it has no
-    /// comment line.
-    fn lead(&self, top: usize, row: usize) -> Option<Lead> {
+    /// `top`, the lines from `top` to `row`, and its `docstring`. `None`
+    /// when it has no comment line and no docstring.
+    fn lead(&self, top: usize, row: usize, docstring: Option<Docstring>) -> Option<Lead> {
         let mut first = top;
         while first > 0 && (self.comment[first - 1] || self.attribute[first - 1]) {
             first -= 1;
         }
         let comments: Vec<usize> = (first..row).filter(|&at| self.comment[at]).collect();
-        (!comments.is_empty()).then_some(Lead {
+        (!comments.is_empty() || docstring.is_some()).then_some(Lead {
             row,
             first,
             comments,
+            docstring,
         })
     }
+}
+
+/// The docstring of the Python def or class `node`, whose name is on
+/// `row` (#788): a string that is the first statement of its body, on a
+/// line after `row`.
+fn docstring(node: Node<'_>, lines: &Lines, row: usize) -> Option<Docstring> {
+    if !matches!(node.kind(), "function_definition" | "class_definition") {
+        return None;
+    }
+    let body = node.child_by_field_name("body")?;
+    let mut cursor = body.walk();
+    let statement = body
+        .named_children(&mut cursor)
+        .find(|child| !child.kind().ends_with("comment"))?;
+    let string = statement.named_child(0)?;
+    if statement.kind() != "expression_statement"
+        || statement.named_child_count() != 1
+        || string.kind() != "string"
+    {
+        return None;
+    }
+    let first = string.start_position().row;
+    let last = last_row(string);
+    if first <= row {
+        return None;
+    }
+    // A line with only the quotes, and a prefix such as `r`, says nothing.
+    let quotes_only = |at: usize| {
+        let line = lines.line(at);
+        let text = line
+            .trim()
+            .trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        text == "\"\"\"" || text == "'''"
+    };
+    let counted = (first..=last)
+        .filter(|&at| !((at == first || at == last) && first < last && quotes_only(at)))
+        .collect();
+    Some(Docstring {
+        first,
+        last,
+        counted,
+    })
 }
 
 /// Whether nothing but white space is on the lines of `node` before it
