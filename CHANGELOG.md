@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.17.0 — 2026-12-30
+
+This release finds code items with real parsers for nine languages, and code filters can now show the comment above each item.
+
+### Breaking changes
+
+- **Code filters have a new `methods` kind, and `traits` is now `interfaces`.** Before, a function in a class, a struct, an enum, an impl or an interface matched `functions`. Now it is a method, and the `D` picker shows "method" in its kind column. `functions` no longer matches these lines, so add `methods` to a profile to keep them. A profile, a `--set` item or a palette item that names `traits` is refused, and the message gives the new name, `interfaces`. ([#769](https://github.com/PeteRichardson/recon/issues/769))
+
+### Features
+
+- **Code items come from a real parser in Rust, C, C++, Python, Go, Java, JavaScript, TypeScript and Swift.** Before, recon found code items from the colour grammar, and it made many mistakes. For example, a C prototype was a function, a Go function with a receiver was not a method, and a Rust `impl` could get the name `mut`. Now code filters, `D` and `:index` use a syntax tree for these languages. Each item starts on the line of its name, not on its attribute or decorator, and the scan is about 5 times faster (on 119 C files, 0.51 s in place of 2.38 s). Other languages, and files larger than 10 MiB, keep the old scan. The release binary is about 17 MB larger. ([#757](https://github.com/PeteRichardson/recon/issues/757))
+- **A code filter can show the comment above each code item.** Before, a code filter showed only the start and end line of each item. Now it can also keep the comment lines directly above each item: set `[view] comment_lines` or `--comment-lines` to a count (0 by default), or to `all` for the whole comment with its attribute lines. `:comments <n>|all` changes the count for the session. The actions `global.comments.more`, `global.comments.less` and `global.comments.toggle` change it too, but they have no default key: give them keys in `[keymap]`. ([#783](https://github.com/PeteRichardson/recon/issues/783))
+- **In Python, the comment lines include the docstring.** With `comment_lines` set, a code filter now also shows the first lines of the docstring under each `def` or `class`. ([#788](https://github.com/PeteRichardson/recon/issues/788))
+- **Comment lines work in languages that have no parser.** In the other languages, a code filter now shows the comment lines above each code item by the same `comment_lines` count. An attribute line stops the comment there. ([#789](https://github.com/PeteRichardson/recon/issues/789))
+
+### Fixes
+
+- **A `.h` file gets the correct language.** Before, recon read each `.h` file as Objective-C, so a C++ header had no code items and a C header had the wrong colours. Now recon reads the first 2,000 lines and chooses Objective-C, C++ or C. Colour, code items, `D` and `:index` all use this choice. ([#768](https://github.com/PeteRichardson/recon/issues/768))
+
 ## v0.16.0 — 2026-12-28
 
 This release adds jump to definition: `D` goes to the definition of a name in the file or in the whole project, `Ctrl-o` and `Ctrl-p` go back and forward through your jumps, and a project index that recon saves on disk makes the search across files fast.
