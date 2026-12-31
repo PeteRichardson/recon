@@ -390,6 +390,197 @@ fn a_dash_path_with_a_require_filter_drops_input_that_fails_it() {
     );
 }
 
+/// Run recon with `args`, `stdin` piped in and the commands `commands` as
+/// views. `TMPDIR` is a folder of the test's own; the second value is what
+/// the run left in it.
+fn recon_with_commands(
+    name: &str,
+    commands: &str,
+    args: &[&str],
+    stdin: &[u8],
+) -> (Output, Vec<PathBuf>) {
+    let dir = fixture(name);
+    let home = config_home(&dir);
+    fs::write(home.join("recon/config.toml"), commands).expect("write config.toml");
+    let tmp = dir.join("tmp");
+    fs::create_dir(&tmp).expect("create TMPDIR");
+    let out = recon_with(&home, args, stdin, &[("TMPDIR", &tmp)]);
+    (out, files_in(&tmp))
+}
+
+/// What is in `dir`.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .expect("read dir")
+        .map(|entry| entry.expect("dir entry").path())
+        .collect()
+}
+
+/// #802: `--view` on `-` filters the lines that the view makes of the whole
+/// input, numbered as the view numbers them. The copy that the view read is
+/// gone at the end.
+#[test]
+fn a_view_on_a_dash_path_filters_the_lines_of_the_view() {
+    let (out, left) = recon_with_commands(
+        "dash_view",
+        "[commands]\nupside = [\"sort\", \"-r\", \"{file}\"]\n",
+        &[
+            "-b",
+            "-n",
+            "--view",
+            "upside",
+            "--set",
+            "Bugs:only_hit",
+            "-",
+        ],
+        b"a hit\nb miss\nc hit\n",
+    );
+
+    assert_eq!(text(&out.stdout), "1\tc hit\n3\ta hit\n");
+    assert_eq!(
+        text(&out.stderr),
+        "recon: emitted 2 lines of <stdin>, hide mode\n"
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(left, Vec::<PathBuf>::new());
+}
+
+/// #802: a view of stdin that fails gives no lines, says why and exits
+/// with 2, as for a file. The raw lines do not stand in for it, and the copy
+/// of the input is deleted all the same.
+#[test]
+fn a_view_on_a_dash_path_that_fails_writes_no_lines() {
+    let (out, left) = recon_with_commands(
+        "dash_view_fails",
+        "[commands]\nbad = [\"sh\", \"-c\", \"echo boom >&2; exit 3\"]\n",
+        &["-b", "--view", "bad", "-"],
+        b"hit\n",
+    );
+
+    assert_eq!(text(&out.stdout), "");
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("recon: bad failed on <stdin>: boom\n"),
+        "{err}"
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(left, Vec::<PathBuf>::new());
+}
+
+/// #802: when the copy of stdin cannot be made, the message names the folder:
+/// "no such file" about stdin would send the user the wrong way.
+#[test]
+fn a_view_on_a_dash_path_says_where_it_cannot_copy_stdin() {
+    let dir = fixture("dash_view_no_tmp");
+    let home = config_home(&dir);
+    let tmp = dir.join("missing");
+
+    let out = recon_with(
+        &home,
+        &["-b", "--view", "hex", "-"],
+        b"hit\n",
+        &[("TMPDIR", &tmp)],
+    );
+
+    let err = text(&out.stderr);
+    let wanted = format!(
+        "recon: cannot read <stdin>: cannot make a copy in {}: ",
+        tmp.display()
+    );
+    assert!(err.contains(&wanted), "{err}");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// #802: the view gets the bytes of stdin unchanged, binary ones too, from
+/// a file that only its owner can read.
+#[cfg(unix)]
+#[test]
+fn a_view_on_a_dash_path_reads_the_same_bytes_from_a_private_file() {
+    let (out, _) = recon_with_commands(
+        "dash_view_bytes",
+        "[commands]\nlook = [\"sh\", \"-c\", \
+         \"ls -l \\\"$1\\\" | cut -c1-10; od -An -tx1 \\\"$1\\\" | tr -d ' ' | grep .\", \
+         \"sh\", \"{file}\"]\n",
+        &["-b", "--view", "look", "-"],
+        b"\xff\xd8\x00\r\n\x80",
+    );
+
+    assert_eq!(
+        text(&out.stdout),
+        "-rw-------\nffd8000d0a80\n",
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// #802: the built-in views with lines work on stdin too.
+#[test]
+fn the_built_in_views_with_lines_work_on_a_dash_path() {
+    let shown = |name: &str, view: &str, stdin: &[u8]| {
+        let (out, _) = recon_with_commands(name, "", &["-b", "--view", view, "-"], stdin);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+
+    let hex = shown("dash_view_hex", "hex", b"\x00\xffrecon");
+    assert!(hex.contains("00 ff 72 65"), "{hex}");
+    let table = shown("dash_view_table", "table", b"name,size\nlonger name,1\n");
+    let columns: Vec<_> = table
+        .lines()
+        .map(|line| line.find(['s', '1']).expect("second column"))
+        .collect();
+    assert_eq!(columns[0], columns[1], "{table}");
+}
+
+/// #802: a Ctrl-C or a SIGTERM before stdin ends still kills the run as the
+/// signal does, but the copy of the input does not stay in `$TMPDIR`: it can
+/// be private.
+#[cfg(unix)]
+#[test]
+fn a_signal_deletes_the_copy_of_stdin_that_a_view_waits_for() {
+    use std::os::unix::process::ExitStatusExt as _;
+    use std::time::{Duration, Instant};
+
+    for (name, flag, signal) in [
+        ("dash_view_int", "-INT", 2),
+        ("dash_view_term", "-TERM", 15),
+    ] {
+        let dir = fixture(name);
+        let home = config_home(&dir);
+        let tmp = dir.join("tmp");
+        fs::create_dir(&tmp).expect("create TMPDIR");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_recon"))
+            .args(["-b", "--view", "hex", "-"])
+            .env("XDG_CONFIG_HOME", &home)
+            .env("TMPDIR", &tmp)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn recon");
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        stdin.write_all(b"secret\n").expect("write stdin");
+        let copied = |file: &PathBuf| fs::metadata(file).is_ok_and(|meta| meta.len() == 7);
+        let start = Instant::now();
+        while !files_in(&tmp).iter().any(copied) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no copy made");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let killed = Command::new("kill")
+            .args([flag, &child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(killed.success());
+        // Stdin stays open: only the signal can end the run.
+        let status = child.wait().expect("wait for recon");
+        drop(stdin);
+
+        assert_eq!(status.signal(), Some(signal), "{status:?}");
+        assert_eq!(files_in(&tmp), Vec::<PathBuf>::new());
+    }
+}
+
 /// #517: a matching line on stdin is written as soon as it is read, while
 /// the pipe is still open, so `log stream | recon -b -` is filtered as it
 /// comes and not at an end that never comes.

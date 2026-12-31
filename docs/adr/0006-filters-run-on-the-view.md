@@ -55,7 +55,10 @@ filters see.
   skips its file, with exit status 2: batch mode does not fall back to raw,
   because raw lines are not what the user asked for, and in a batch run
   they cannot see the change and fix it in the same run. The TUI still
-  falls back, and says so. `--emit files` reads the same view (#659).
+  falls back, and says so. `--emit files` reads the same view (#659). With
+  `-` as `PATH`, `--view NAME` works on the whole of stdin (#802): recon
+  reads it to its end, then filters the lines of the view. With no `--view`,
+  the lines of stdin are filtered raw, as they come.
 
 ## Considered options
 

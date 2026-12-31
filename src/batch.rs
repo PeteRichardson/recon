@@ -18,6 +18,7 @@ use crate::lines::Lines;
 use crate::path::{file_label, lexical_absolute};
 use crate::scan::{self, Progress};
 use crate::startup::Startup;
+use crate::stdin::WholeCopy;
 use crate::syntax::KindSet;
 use crate::views::View;
 use crate::views::cycle::Table;
@@ -98,6 +99,15 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
     // Before any input is read, as the filters are: an unknown view or one
     // this run cannot read stops it here (#651).
     let view = config.view_choice(&startup.table, true)?;
+    let reading = Reading {
+        table: Arc::clone(&startup.table),
+        spooling: Spooling {
+            dir: config.spool_dir(std::env::var("HOME").ok().as_deref()),
+            ..Spooling::default()
+        },
+        view,
+        fail_fast: config.fail_fast(),
+    };
     // `check_flags` has refused `-` with any `--emit` but `lines`. Stdin
     // is always followed, so `--follow` changes nothing here.
     if config.path_is_stdin() {
@@ -108,6 +118,7 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         let stdin = io::BufReader::new(io::stdin());
         return Ok(summarize(collect_stdin(
             stdin,
+            &reading,
             &filters,
             config.line_numbers,
             out,
@@ -135,15 +146,6 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         )
         .map(summarize);
     }
-    let reading = Reading {
-        table: Arc::clone(&startup.table),
-        spooling: Spooling {
-            dir: config.spool_dir(std::env::var("HOME").ok().as_deref()),
-            ..Spooling::default()
-        },
-        view,
-        fail_fast: config.fail_fast(),
-    };
     Ok(summarize(collect(
         what,
         &inputs,
@@ -374,10 +376,12 @@ fn collect_lines(
 /// A code filter needs the grammar of the whole input, which one
 /// line at a time cannot give, so with one enabled stdin is read to its
 /// end first, as `q` under `--emit lines` reads a file (#351). So does a
-/// require filter, which is a condition on the whole input (#547).
+/// require filter, which is a condition on the whole input (#547), and a
+/// `--view` other than raw, whose lines are what the filters read (#802).
 /// Otherwise each line is filtered as it comes: see [`stream_stdin`].
-pub(crate) fn collect_stdin<R: io::Read>(
+fn collect_stdin<R: io::Read>(
     stdin: io::BufReader<R>,
+    reading: &Reading,
     filters: &ActiveFilters,
     line_numbers: bool,
     out: &mut impl Write,
@@ -385,9 +389,18 @@ pub(crate) fn collect_stdin<R: io::Read>(
 ) -> Exit {
     let mut emitted = 0;
     let require = require_matcher(filters);
-    let (read, written) = if filters.needs_kinds() || require.is_some() {
-        match stdin_whole(stdin) {
-            Ok(document) => {
+    let view = reading.view.filter(|view| *view != View::Raw);
+    let (read, written) = if view.is_some() || filters.needs_kinds() || require.is_some() {
+        let whole = match view {
+            Some(view) => stdin_in_view(stdin, view, reading),
+            None => stdin_whole(stdin)
+                .map(|document| (document, None))
+                .map_err(Failure::Read),
+        };
+        match whole {
+            // `_copy` lives until the lines are written: the lines of a
+            // large input are read from it as they are asked for (#51).
+            Ok((document, _copy)) => {
                 let shown = requires_met(&document, require.as_ref());
                 let document = hidden(document, filters);
                 let end = if shown { document.lines().len() } else { 0 };
@@ -396,15 +409,16 @@ pub(crate) fn collect_stdin<R: io::Read>(
                     write_new(&document, &mut 0, end, line_numbers, out, &mut emitted),
                 )
             }
-            Err(err) => (Err(err), Ok(())),
+            Err(failure) => (Err(failure), Ok(())),
         }
     } else {
-        stream_stdin(stdin, filters, line_numbers, out, &mut emitted)
+        let (read, written) = stream_stdin(stdin, filters, line_numbers, out, &mut emitted);
+        (read.map_err(Failure::Read), written)
     };
     let failed = match read {
         Ok(()) => 0,
-        Err(err) => {
-            warn(warnings, Path::new(crate::stdin::LABEL), &err);
+        Err(failure) => {
+            failure.warn(warnings, Path::new(crate::stdin::LABEL));
             1
         }
     };
@@ -471,6 +485,19 @@ fn stdin_whole(mut stdin: impl BufRead) -> io::Result<Document> {
         Path::new(crate::stdin::LABEL),
         Lines::from_bytes(bytes),
     ))
+}
+
+/// Every line of `view` over all of `stdin`, as a document, and the file
+/// that the view read it from.
+fn stdin_in_view(
+    stdin: impl io::Read,
+    view: View,
+    reading: &Reading,
+) -> Result<(Document, Option<WholeCopy>), Failure> {
+    let copy = WholeCopy::of(stdin).map_err(Failure::Read)?;
+    let lines = view_lines(copy.path(), view, document::INDEX_BYTES, reading)?;
+    let document = Document::for_file(Path::new(crate::stdin::LABEL), lines);
+    Ok((document, Some(copy)))
 }
 
 /// `path` read and evaluated against `filters` in hide mode, which is batch
@@ -2371,6 +2398,7 @@ mod tests {
         let mut out = Vec::new();
         let exit = collect_stdin(
             io::BufReader::new(body.as_bytes()),
+            &Reading::default(),
             filters,
             true,
             &mut out,

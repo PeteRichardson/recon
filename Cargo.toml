@@ -120,8 +120,9 @@ clap = { version = "4.6.6", features = ["derive", "env", "wrap_help"] }
 # `filedescriptor` is already in the build, so this adds no crate.
 crossterm = { version = "0.29", features = ["use-dev-tty"] }
 # A SIGTERM must restore the terminal before recon exits (#382). Already in
-# the build through crossterm, so this adds no crate. `flag::register` is the
-# only part used: the handler stores a flag and the event loop acts on it.
+# the build through crossterm, so this adds no crate. `flag::register` stores
+# a flag that the event loop acts on; `iterator` lets a thread delete batch
+# mode's copy of stdin before the signal ends the run (#802).
 signal-hook = "0.3"
 # The `msg` field of a Rex program status report (#638) is standard
 # base64. Already in the build through `syntect` (`plist`), so this adds no

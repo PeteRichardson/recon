@@ -3422,8 +3422,12 @@ stream` — works as well as one that does, and `--follow` changes nothing.
 `--files-from -`, and a terminal on stdin is refused, since the read would
 wait for Ctrl-D. With a code
 filter on, stdin is read to its end first, because the filter parses the
-whole input. Until #517, `-` was the file list that `--files-from -` reads
-now. With `sudo cmd | recon -b -`, run `sudo -v` first: sudo's
+whole input. With a `--view` other than `raw`, as in
+`cat dump.bin | recon -b --view hex -`, stdin is also read to its end first,
+and then the view runs on all of it. So an input that never ends gives no
+output with a view. The view reads the input from a file in `$TMPDIR` that
+only you can read, and recon deletes the file when the run ends. Until #517,
+`-` was the file list that `--files-from -` reads now. With `sudo cmd | recon -b -`, run `sudo -v` first: sudo's
 password prompt and recon both want the terminal.
 
 **Views.** `--emit lines` filters the same lines the TUI shows (ADR 0006).
@@ -3436,7 +3440,8 @@ before. `--view NAME` reads every file in one view: a built-in view (`raw`,
 `--view raw` does, and with any other `--view` it is refused. An unknown
 name is refused before anything is read, and the error lists the views. So
 is a view with no lines (`--view image`), and a `--view` other than `raw`
-with `--follow`, `-` as `PATH` or `--emit cwd`: those read the raw lines.
+with `--follow` or `--emit cwd`: those read the raw lines. With `-` as
+`PATH`, no `[[filetype]]` row applies, so only `--view` gives stdin a view.
 `--emit files` matches each file on the same view as `--emit lines`, as
 the explorer's marks do.
 
