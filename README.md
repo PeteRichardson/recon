@@ -2314,21 +2314,21 @@ margin's edge like a held `j` would, in `config.toml`:
 center_jumps = false
 ```
 
-In a source file, the status line starts with the **code item that holds the
-cursor**, such as `App::draw` or `AppStore.perform`, when the file view has the
-focus. It is the innermost code item whose lines hold the cursor's line, with
-its parent in the languages that recon reads with tree-sitter (see
-[code filters](#code-filters)). Between two methods it is the type or the impl
-around them, and between two items at the top of the file there is no name.
+In a source file, the top border shows the **code item that holds the cursor**
+after the path, such as `src/app.rs › App::draw`. It is the innermost code item
+whose lines hold the cursor's line, with its parent in the languages that recon
+reads with tree-sitter (see [code filters](#code-filters)). Between two methods
+it is the type or the impl around them, and between two items at the top of the
+file there is no name.
 
 - The lines of an item go from its first line to its end line. The lead comment
   and the attribute lines above it are not part of it. A Markdown heading has no
   end line, so it gives no name.
 - recon finds the code items in the background, so the file shows first and the
   name can come a moment later. A file that you only preview from the explorer
-  gets no name.
-- On a narrow screen the filter counts stay. The directory goes first, then the
-  parent, then the end of the name.
+  gets no name: it starts when the file view gets the focus.
+- In a narrow pane the date, the size and the type go first, then the start of
+  the path, then the parent, then the end of the name. The file's name stays.
 - A file that you follow (`Ctrl-t`) and a file over 10 MiB are not scanned for
   the name. They have one only when a code filter or `D` found their code items.
 

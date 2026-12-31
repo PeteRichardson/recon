@@ -12,8 +12,8 @@ use crate::help;
 use crate::widgets::Focus;
 use ratatui::prelude::{Buffer, Color, Constraint, Layout, Rect, Style, Widget};
 use status::{
-    CODE_ITEM_STYLE, HIDE_BADGE_STYLE, HIDE_BADGE_TEXT, NEIGHBORS_DIM_BADGE_TEXT,
-    search_badge_text, stale_badge_text,
+    HIDE_BADGE_STYLE, HIDE_BADGE_TEXT, NEIGHBORS_DIM_BADGE_TEXT, search_badge_text,
+    stale_badge_text,
 };
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
@@ -108,11 +108,11 @@ impl Widget for &mut App<'_> {
         // controls while the act runs or the next act's preview while the
         // tour is frozen.
         let demo_lines = self.demo_status_lines(room);
-        let (status, item_width) = match &self.filter_editor {
-            Some(editor) => (editor.status(), 0),
+        let status = match &self.filter_editor {
+            Some(editor) => editor.status(),
             None => demo_lines
                 .as_ref()
-                .map_or_else(|| self.status_row(room), |(first, _)| (first.clone(), 0)),
+                .map_or_else(|| self.status_bar_text(room), |(first, _)| first.clone()),
         };
 
         // Three columns, `[explorer | file view | filter pane]` (#300). A
@@ -143,6 +143,7 @@ impl Widget for &mut App<'_> {
 
         self.set_active_pane();
         self.view.set_title_accent(self.crossing.is_some());
+        self.view.set_code_item(self.code_item_at_cursor().cloned());
         self.view.set_selection(self.painted_selection());
         self.sync_hbar_width();
         // Hand the measurement to the pane: `None` (or config off) keeps the
@@ -217,9 +218,6 @@ impl Widget for &mut App<'_> {
         let writing = self.writing_text();
         // A project scan (#739) likewise, after a write.
         let indexing = self.indexing_text();
-        // The columns of `text` that name a code item: only the derived row
-        // has one.
-        let mut named = 0;
         let (text, style) = match (self.prompt.as_ref(), self.status_message.as_ref()) {
             _ if finishing.is_some() => (
                 finishing.unwrap_or_default(),
@@ -247,10 +245,7 @@ impl Widget for &mut App<'_> {
             // Not dimmed like the derived row below: this one is a report the
             // user is meant to notice, and it is gone by the next keystroke.
             (None, Some(message)) => (message.text.clone(), Style::default()),
-            (None, None) => {
-                named = item_width;
-                (status, Style::default().fg(Color::DarkGray))
-            }
+            (None, None) => (status, Style::default().fg(Color::DarkGray)),
         };
         // Two writes at two styles, rather than converting the row to
         // `Line`/`Span`s: a bigger diff through the prompt path that shares
@@ -272,15 +267,6 @@ impl Widget for &mut App<'_> {
             text,
             room,
             style,
-        );
-        buf.set_style(
-            Rect {
-                x: prompt_area.x + badge_width as u16,
-                width: named as u16,
-                height: 1,
-                ..prompt_area
-            },
-            CODE_ITEM_STYLE,
         );
         // The tour's second row (#683): the count, the next act's preview
         // and the controls, under whatever the first row carries. A prompt

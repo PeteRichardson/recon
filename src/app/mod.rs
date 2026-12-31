@@ -213,7 +213,7 @@ pub struct App<'a> {
     /// Whether a jump to a line off screen centres it — `[view]
     /// center_jumps`, resolved by `Config::center_jumps`.
     center_jumps: bool,
-    /// The code item that holds the cursor, for the status row (#797).
+    /// The code item that holds the cursor, for the title of the view (#797).
     code_item: code_item::CodeItemName,
     /// The file view's minimap (#523): whether it is on, and the last one
     /// built.
