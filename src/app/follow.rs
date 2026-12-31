@@ -113,7 +113,7 @@ impl App<'_> {
     /// `Ctrl-t`: follow the file in the view, or stop following it.
     pub(super) fn toggle_follow(&mut self) {
         let path = self.view.filename().to_path_buf();
-        if !self.can_follow() {
+        if !self.shows_file_text() {
             self.report(TEXT_VIEW_ONLY, false);
             return;
         }
@@ -134,7 +134,7 @@ impl App<'_> {
     }
 
     /// Whether the view shows a file's own text, in the raw view.
-    fn can_follow(&self) -> bool {
+    pub(super) fn shows_file_text(&self) -> bool {
         self.loading.shows_raw() && self.view.is_text() && !self.view.showing_directory()
     }
 
@@ -147,7 +147,9 @@ impl App<'_> {
         let path = self.view.filename().to_path_buf();
         let spool = self.running_spool().map(Path::to_path_buf);
         let wanted = spool.is_some()
-            || self.following.is_followed(&path) && self.can_follow() && !self.view.is_truncated();
+            || self.following.is_followed(&path)
+                && self.shows_file_text()
+                && !self.view.is_truncated();
         let path = spool.unwrap_or(path);
         if !wanted {
             if self.following.watch.take().is_some() {
@@ -280,6 +282,7 @@ impl App<'_> {
         let visible = self.document.visible().len();
         let from = self.document.lines().len() - usize::from(replace_last);
         self.view.release_source();
+        self.code_item.forget();
         self.document.append(lines, replace_last, &self.filters);
         self.filters.note_over_limit(self.document.over_limit());
         self.view

@@ -439,6 +439,12 @@ pub struct Config {
     #[arg(skip)]
     pub center_jumps: Option<bool>,
 
+    /// Whether the status line shows the name of the code item that holds
+    /// the cursor (#797). `None` is unset: `code_item` resolves it.
+    /// File-only, like `center_jumps`.
+    #[arg(skip)]
+    pub code_item: Option<bool>,
+
     /// Whether the file view draws the minimap at the right of a long
     /// file's text (#523). `None` is unset: `minimap` resolves it. File-only,
     /// like `center_jumps`; `M` hides or shows it for a session.
@@ -1002,6 +1008,8 @@ pub struct LogConfig {
 pub struct ViewConfig {
     /// See [`Config::center_jumps`].
     pub center_jumps: Option<bool>,
+    /// See [`Config::code_item`].
+    pub code_item: Option<bool>,
     /// See [`Config::comment_lines`].
     pub comment_lines: Option<crate::filter::CommentLines>,
     /// See [`Config::minimap`].
@@ -2332,6 +2340,7 @@ impl Config {
 
         if let Some(ViewConfig {
             center_jumps,
+            code_item,
             comment_lines,
             minimap,
             scrollbar,
@@ -2340,6 +2349,9 @@ impl Config {
         {
             if let Some(center_jumps) = center_jumps {
                 self.center_jumps.get_or_insert(*center_jumps);
+            }
+            if let Some(code_item) = code_item {
+                self.code_item.get_or_insert(*code_item);
             }
             if let Some(comment_lines) = comment_lines {
                 self.comment_lines.get_or_insert(*comment_lines);
@@ -2489,6 +2501,14 @@ impl Config {
     #[must_use]
     pub fn center_jumps(&self) -> bool {
         self.center_jumps.unwrap_or(true)
+    }
+
+    /// Whether the status line names the code item that holds the cursor —
+    /// on unless the file says otherwise. Beside `center_jumps` for the same
+    /// reason.
+    #[must_use]
+    pub fn code_item(&self) -> bool {
+        self.code_item.unwrap_or(true)
     }
 
     /// How many lead comment lines a code filter keeps (#783): the flag,
@@ -4817,6 +4837,17 @@ mod tests {
         let mut config = Config::default();
         config.apply(&file);
         assert!(!config.center_jumps(), "the file did not turn it off");
+    }
+
+    #[test]
+    fn code_item_is_on_unless_the_file_turns_it_off() {
+        assert!(Config::default().code_item(), "the default is on");
+
+        let path = fixture("view-code-item-off.toml", "[view]\ncode_item = false\n");
+        let file = load_from(&path).expect("a valid file");
+        let mut config = Config::default();
+        config.apply(&file);
+        assert!(!config.code_item(), "the file did not turn it off");
     }
 
     #[test]

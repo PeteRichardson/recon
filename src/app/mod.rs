@@ -6,6 +6,7 @@
 //! different file uses needs `pub(super)`.
 
 mod actions;
+mod code_item;
 mod collect;
 mod definition;
 mod demo;
@@ -212,6 +213,8 @@ pub struct App<'a> {
     /// Whether a jump to a line off screen centres it — `[view]
     /// center_jumps`, resolved by `Config::center_jumps`.
     center_jumps: bool,
+    /// The code item that holds the cursor, for the status row (#797).
+    code_item: code_item::CodeItemName,
     /// The file view's minimap (#523): whether it is on, and the last one
     /// built.
     minimap: minimap::State,
@@ -527,6 +530,7 @@ impl App<'_> {
             keymap: startup.bindings.clone(),
             dispatched: None,
             center_jumps: config.center_jumps(),
+            code_item: code_item::CodeItemName::new(config.code_item()),
             minimap: minimap::State::new(config.minimap()),
             hbar: hbar::Width::default(),
             scrollbar: config.scrollbar(),
