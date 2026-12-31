@@ -55,6 +55,10 @@ impl Engine {
 #[derive(Clone)]
 pub struct Lookaround {
     regex: Arc<onig::Regex>,
+    /// `regex` with a `^` before every branch, when it is slow without one
+    /// and matches the same lines with one: what [`test`](Self::test) asks
+    /// (#553). `regex` still says where the matches are.
+    anchored: Option<Arc<onig::Regex>>,
     source: String,
 }
 
@@ -69,13 +73,22 @@ impl Lookaround {
     /// Oniguruma's syntaxes, the nearest to the `regex` crate's, so a
     /// referenced pattern means the same in most cases.
     pub fn new(source: &str) -> Result<Self, onig::Error> {
-        let regex = onig::Regex::with_options(
-            source,
-            onig::RegexOptions::REGEX_OPTION_NONE,
-            onig::Syntax::perl_ng(),
-        )?;
+        let compile = |source: &str| {
+            onig::Regex::with_options(
+                source,
+                onig::RegexOptions::REGEX_OPTION_NONE,
+                onig::Syntax::perl_ng(),
+            )
+            .map(Arc::new)
+        };
+        let regex = compile(source)?;
+        // The group makes the `^` apply to each branch, not only the first.
+        let anchored = slow_without_anchor(source)
+            .then(|| compile(&format!("^(?:{source})")).ok())
+            .flatten();
         Ok(Self {
-            regex: Arc::new(regex),
+            regex,
+            anchored,
             source: source.to_string(),
         })
     }
@@ -85,28 +98,11 @@ impl Lookaround {
         &self.source
     }
 
-    /// Whether the pattern is tried at every position of a line that does
-    /// not match, reads to the end of the line each time, and would match
-    /// the same lines with a `^` before each branch (#552). It reads the
-    /// source with the references expanded.
-    ///
-    /// Each branch is lookaheads that start with `.*`, then nothing or a
-    /// `.*`. A match from a later position is then a match from the start
-    /// too, as the `.*` reads what is between. That is not so for
-    /// `(?=.*a)foo`, which a `^` would change, so it is not one of these.
-    ///
-    /// Oniguruma anchors a pattern itself when every branch reaches a greedy
-    /// `.*` outside a lookahead, so `.*foo` is not slow.
-    ///
-    /// This finds the usual shape, not every slow pattern: the step limit is
-    /// for the others.
+    /// Whether the user's own pattern is slow on a long line for want of a
+    /// `^` (#552): the shape that [`test`](Self::test) anchors.
     #[must_use]
     pub fn is_slow_without_anchor(&self) -> bool {
-        after_lookaheads(&self.source).is_some_and(|rests| {
-            !rests
-                .iter()
-                .all(|rest| rest.starts_with(".*") && !rest.starts_with(".*?"))
-        })
+        self.anchored.is_some()
     }
 
     /// Where the first match in `line` at or after byte `from` is, or
@@ -118,23 +114,25 @@ impl Lookaround {
         limit: u32,
     ) -> Result<Option<(usize, usize)>, OverLimit> {
         let mut region = onig::Region::new();
-        Ok(self
-            .search(line, from, limit, Some(&mut region))?
-            .and_then(|_| region.pos(0)))
+        Ok(
+            Self::search(&self.regex, line, from, limit, Some(&mut region))?
+                .and_then(|_| region.pos(0)),
+        )
     }
 
     /// Whether the pattern matches `line`, or `Err(OverLimit)`. Asks for
     /// no match positions, so Oniguruma fills no region: this runs on
     /// every line.
     pub fn test(&self, line: &str, limit: u32) -> Result<bool, OverLimit> {
-        Ok(self.search(line, 0, limit, None)?.is_some())
+        let regex = self.anchored.as_ref().unwrap_or(&self.regex);
+        Ok(Self::search(regex, line, 0, limit, None)?.is_some())
     }
 
-    /// One search from byte `from`, with `limit` steps for the whole
-    /// search. Oniguruma's match limit is for one start position, and a
-    /// search tries each one, so it alone does not limit a line (#551).
+    /// One search with `regex` from byte `from`, with `limit` steps for the
+    /// whole search. Oniguruma's match limit is for one start position, and
+    /// a search tries each one, so it alone does not limit a line (#551).
     fn search(
-        &self,
+        regex: &onig::Regex,
         line: &str,
         from: usize,
         limit: u32,
@@ -150,7 +148,7 @@ impl Lookaround {
         unsafe {
             onig_sys::onig_set_retry_limit_in_search_of_match_param(param.as_raw(), limit.into());
         }
-        self.regex
+        regex
             .search_with_param(
                 line,
                 from,
@@ -163,6 +161,46 @@ impl Lookaround {
             // the pattern did too much work on this line.
             .map_err(|_| OverLimit)
     }
+}
+
+/// Whether `pattern` is tried at every position of a line that does not
+/// match, reads to the end of the line each time, and would match the same
+/// lines with a `^` before each branch. The verdict trusts this, so a
+/// pattern it is not sure of is not one of these.
+///
+/// Each branch is lookaheads that start with `.*`, then nothing or a `.*`.
+/// A match from a later position is then a match from the start too, as the
+/// `.*` reads what is between. That is not so for `(?=.*a)foo`, which a `^`
+/// would change.
+///
+/// Oniguruma anchors a pattern itself when every branch reaches a greedy
+/// `.*` outside a lookahead, so `.*foo` is not slow.
+///
+/// This finds the usual shape, not every slow pattern: the step limit is
+/// for the others.
+fn slow_without_anchor(pattern: &str) -> bool {
+    !depends_on_start(pattern)
+        && after_lookaheads(pattern).is_some_and(|rests| {
+            !rests
+                .iter()
+                .all(|rest| rest.starts_with(".*") && !rest.starts_with(".*?"))
+        })
+}
+
+/// Whether `pattern` has syntax that can make a match depend on where it
+/// starts, though its branches start with `.*`: a back-reference or a
+/// condition, as what a group holds can change with the start, and a call
+/// of a group. Also a `\Q` quote and a comment, which [`branches`] does not
+/// read. A pattern that only looks like one of these is not anchored, which
+/// is slow and not wrong.
+fn depends_on_start(pattern: &str) -> bool {
+    ["(?(", "(?#", "\\k", "\\g", "\\Q"]
+        .iter()
+        .any(|syntax| pattern.contains(syntax))
+        || pattern
+            .as_bytes()
+            .windows(2)
+            .any(|pair| pair[0] == b'\\' && matches!(pair[1], b'1'..=b'9'))
 }
 
 /// What follows the lookaheads at the start of each top-level branch of
@@ -182,10 +220,19 @@ fn after_lookaheads(pattern: &str) -> Option<Vec<&str>> {
                 after_lookaheads(&inside[..end])?;
                 rest = inside[end..].strip_prefix(')')?;
             }
-            let shifts = rest.starts_with(".*") || (rest.is_empty() && !branch.is_empty());
+            let shifts = starts_with_any_text(rest) || (rest.is_empty() && !branch.is_empty());
             shifts.then_some(rest)
         })
         .collect()
+}
+
+/// Whether `text` starts with a `.*` or `.*?`. One more quantifier after it
+/// can make it read nothing, as in `.*{0}`.
+fn starts_with_any_text(text: &str) -> bool {
+    text.strip_prefix(".*").is_some_and(|rest| {
+        let rest = rest.strip_prefix('?').unwrap_or(rest);
+        !rest.starts_with(['*', '+', '?', '{'])
+    })
 }
 
 /// The branches of the group that `text` starts inside, split at its own
@@ -328,6 +375,10 @@ impl LineRegex {
                 .collect(),
             Self::Advanced(lookaround) => {
                 let mut found = Vec::new();
+                // `test` can be fast where `find_at` is not (#553).
+                if !self.is_match(line, limit) {
+                    return found;
+                }
                 let mut from = 0;
                 while from <= line.len() {
                     let Ok(Some((start, end))) = lookaround.find_at(line, from, limit) else {
@@ -425,6 +476,13 @@ mod tests {
             "(?=.*a)|b",
             "(?=.*a)(?!.*b)",
             "(?=a)(?=.*b)",
+            // Which text the group holds depends on where the match starts.
+            r"(?=.*?(\w))(?=.*\1x)",
+            r"(?=.*?(?<c>\w))(?=.*\k<c>x)",
+            r"(?=.*?(a)?b)(?=.*(?(1)x|y))",
+            // Not a `.*`: it reads nothing.
+            "(?=.*{0}a)",
+            "(?=.**{0}a)",
             // Fast as they are.
             ".*foo",
             "(?=.*a).*b",
@@ -544,8 +602,9 @@ mod tests {
 
     /// A pattern with no `^` that starts with `.*` (ADR 0008's shape) reads
     /// to the end of the line from each start position, so a long line
-    /// that does not match costs the square of its length (#551).
-    const UNANCHORED: &str = "(?=.*a)(?=.*bc)";
+    /// that does not match costs the square of its length (#551). The
+    /// `(?!x)` keeps recon from anchoring it (#553).
+    const UNANCHORED: &str = "(?=.*a)(?=.*bc)(?!x)";
 
     /// PR #550's line was 129,648 characters long. It has no `bc`, so it
     /// does not match, and a `b` at every other character, so each start
@@ -600,6 +659,71 @@ mod tests {
             Verdict::Included(0)
         );
         assert_eq!(over, Vec::<usize>::new());
+    }
+
+    /// The line of #553: with no `b`, each start position reads to the end
+    /// and backtracks at nothing, so the limit never counts it.
+    fn line_with_no_b() -> String {
+        "a".repeat(130_000)
+    }
+
+    /// The verdict and the scan try such a pattern from the start of the
+    /// line only: an honest no match, with nothing reported.
+    #[test]
+    fn a_pattern_with_no_anchor_is_fast_on_a_long_line() {
+        let set = advanced("(?=.*a)(?=.*b)");
+        let line = line_with_no_b();
+        let mut over = Vec::new();
+        assert_eq!(
+            within_a_second(|| {
+                set.verdict_noting(&line, KindSet::EMPTY, |index| over.push(index))
+            }),
+            Verdict::Unmatched
+        );
+        assert_eq!(over, Vec::<usize>::new());
+        let matcher = set.matcher().expect("selects");
+        assert!(!within_a_second(|| matcher.selects(matcher.bits(&line))));
+    }
+
+    /// Each branch is anchored, not only the first.
+    #[test]
+    fn each_branch_with_no_anchor_is_fast_on_a_long_line() {
+        let set = advanced("(?=.*b)(?=.*a)|(?=.*a)(?=.*c)");
+        let line = line_with_no_b();
+        assert_eq!(
+            within_a_second(|| set.verdict(&line, KindSet::EMPTY)),
+            Verdict::Unmatched
+        );
+        assert_eq!(set.verdict("x c a", KindSet::EMPTY), Verdict::Included(0));
+    }
+
+    /// A back-reference can match only from a later position: here `\1` is
+    /// `b` from the second character, and `a` from the first.
+    #[test]
+    fn a_pattern_with_a_back_reference_is_not_anchored() {
+        let set = advanced(r"(?=.*?(\w))(?=.*\1x)");
+        assert_eq!(set.verdict("ab bx", KindSet::EMPTY), Verdict::Included(0));
+    }
+
+    /// The highlight is the pattern's own matches, at every position, and
+    /// the pattern keeps the text the user wrote.
+    #[test]
+    fn a_pattern_with_no_anchor_keeps_its_own_matches() {
+        let regex = LineRegex::new("(?=.*c).*?b", Engine::Advanced).expect("valid");
+        assert_eq!(regex.as_str(), "(?=.*c).*?b");
+        assert_eq!(
+            regex.find_iter("abaabc", DEFAULT_STEP_LIMIT),
+            vec![(0, 2), (2, 5)]
+        );
+    }
+
+    /// A line that does not match has no highlight to look for.
+    #[test]
+    fn a_long_line_with_no_match_is_highlighted_fast() {
+        let regex = LineRegex::new("(?=.*a)(?=.*b)", Engine::Advanced).expect("valid");
+        let line = line_with_no_b();
+        let found = within_a_second(|| regex.find_iter(&line, DEFAULT_STEP_LIMIT));
+        assert_eq!(found, vec![]);
     }
 
     /// The limit is a step count, so a higher one lets the same line
