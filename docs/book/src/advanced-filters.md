@@ -68,9 +68,13 @@ steps, not a time, so a line gives the same result on each computer.
 
 A step is one backtrack. Oniguruma does not count the characters it reads
 forward. Thus a pattern with no `^` that starts with `(?=.*`, for example
-`(?=.*a)(?=.*b)`, can still be slow on a very long line that has no `b`.
-Start such a pattern with `^`, so that Oniguruma tries only one position.
-The filter editor shows a hint when a pattern has this shape.
+`(?=.*a)(?=.*b)`, is slow on a very long line that has no `b`. When a `^`
+does not change which lines such a pattern matches, recon tests the lines as
+if the pattern had one. Your pattern stays as you wrote it.
+
+The preview in the filter editor can still be slow on a very long line that
+matches, so the editor shows a hint to add the `^`. recon finds the usual
+shape only. It is a good habit to start such a pattern with `^`.
 
 For the decision to use references and a second engine in place of a
 language of clauses, see
