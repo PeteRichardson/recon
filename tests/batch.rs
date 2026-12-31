@@ -5,7 +5,7 @@
 //! tty, so it runs in CI.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -70,12 +70,14 @@ fn recon_with(home: &Path, args: &[&str], stdin: &[u8], env: &[(&str, &Path)]) -
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn recon");
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(stdin)
-        .expect("write stdin");
+    let written = child.stdin.take().expect("piped stdin").write_all(stdin);
+    // A run that refuses its arguments can stop before it reads stdin. The
+    // caller's checks of the output say whether it was right to.
+    if let Err(error) = written
+        && error.kind() != ErrorKind::BrokenPipe
+    {
+        panic!("write stdin: {error}");
+    }
     child.wait_with_output().expect("wait for recon")
 }
 
