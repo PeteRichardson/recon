@@ -6,8 +6,9 @@
 //! and opens that file with follow mode on. A thread does the copy, so a
 //! slow or endless writer never blocks a frame.
 //!
-//! Batch mode reads stdin itself, except with a `--view`, which reads a file
-//! too: `WholeCopy` is all of stdin in one (#802).
+//! Batch mode reads stdin itself, except with a view (`--view`, or the one
+//! `--type` finds), which reads a file too: `WholeCopy` is all of stdin in
+//! one (#802).
 
 use crate::config::Config;
 use std::fs::{File, OpenOptions};

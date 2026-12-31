@@ -391,6 +391,8 @@ Options:
           Ignore the views: read the raw lines of each file
       --view <NAME>
           Show each file in the view NAME, not the first view of its cycle
+      --type <TYPE>
+          Read PATH, one file or `-`, as a file of type TYPE
   -x, --fail-fast
           In batch mode, stop at the first file that fails: a file that cannot
           be read, or whose view fails. The exit status is 2
@@ -3447,7 +3449,8 @@ stream` — works as well as one that does, and `--follow` changes nothing.
 `--files-from -`, and a terminal on stdin is refused, since the read would
 wait for Ctrl-D. With a code
 filter on, stdin is read to its end first, because the filter parses the
-whole input. With a `--view` other than `raw`, as in
+whole input. It needs `--type` to know the language: `git show HEAD:a.rs |
+recon -b --type rs --set code:functions -`. With a `--view` other than `raw`, as in
 `cat dump.bin | recon -b --view hex -`, stdin is also read to its end first,
 and then the view runs on all of it. So an input that never ends gives no
 output with a view. The view reads the input from a file in `$TMPDIR` that
@@ -3466,7 +3469,8 @@ before. `--view NAME` reads every file in one view: a built-in view (`raw`,
 name is refused before anything is read, and the error lists the views. So
 is a view with no lines (`--view image`), and a `--view` other than `raw`
 with `--follow` or `--emit cwd`: those read the raw lines. With `-` as
-`PATH`, no `[[filetype]]` row applies, so only `--view` gives stdin a view.
+`PATH`, no `[[filetype]]` row applies, unless `--type` says what type stdin
+is; `--view` gives it a view too.
 `--emit files` matches each file on the same view as `--emit lines`, as
 the explorer's marks do.
 
@@ -3482,6 +3486,29 @@ for one run.
 
 In the TUI, `--view NAME` puts the view first in every file's cycle: each
 file opens in it, and `-` steps on through the rest.
+
+**The type of the input.** `--type TYPE` says what type `PATH` is, for stdin
+(`curl … | recon --type json -`) and for a file whose name does not say it
+(`recon --type json response.tmp`). `TYPE` is an extension; a value with a `/`
+is a MIME type. The type wins over the file's name and its first bytes, and it
+applies to everything that uses a type: the view cycle, the syntax colours, the
+code filters, the code items, and the delimiter of the `table` view. `o` still
+hands off the file by its real type.
+
+- An extension acts as the file `stdin.EXT`, in no folder. So `--type json`
+  gets the `[[filetype]]` rows for `*.json` and for `mime = "application/json"`,
+  but not a row for `logs/*.json`.
+- A MIME type gets only the rows with that `mime`: it is not a file name, so no
+  `glob` matches it.
+- `--type` needs one file, or `-`. With a directory, no `PATH`, or
+  `--files-from`, it is refused. In the TUI, the other files that you open from
+  the explorer keep their own type.
+- In batch mode, stdin with a type is read in the first view with lines of your
+  own row for that type, as a file is. If there is such a view, recon reads
+  stdin to its end first. If not, the lines are filtered as they come. With
+  `--follow`, recon reads raw lines and uses no view.
+- In the TUI, a view of stdin shows what has come so far, and runs again on the
+  whole input when stdin closes.
 
 **Flags.** `--set NAME` enables a saved set with its `default` profile;
 `--set NAME:LIST` turns on the filters of a comma-separated list of profiles

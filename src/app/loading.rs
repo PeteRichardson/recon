@@ -224,6 +224,16 @@ impl Loading {
         self.shown.is_some()
     }
 
+    /// Whether `path`, the file on screen, has a view other than raw to
+    /// show, though the pane can show raw after that view failed (#518).
+    pub(super) fn wants_a_view(&self, path: &Path) -> bool {
+        let row = self.shown.map_or_else(
+            || self.table.row_for(path, || read::head(path)),
+            |shown| shown.row,
+        );
+        self.steps.view(&self.table, row, path) != View::Raw
+    }
+
     /// Whether the pane shows a file's own text in the raw view: the one
     /// view follow mode works in (#493).
     pub(super) fn shows_raw(&self) -> bool {

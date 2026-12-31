@@ -280,6 +280,9 @@ pub(crate) struct FileView<'a> {
     /// A title to show in place of a file's path: `<stdin> (open)` for the
     /// file `-` is copied into (#517).
     title_alias: Option<(PathBuf, String)>,
+    /// The file `--type` gives a type, and the name that says the type
+    /// (#518): `stdin.json`.
+    typed_file: Option<(PathBuf, PathBuf)>,
     /// Whether the line-number gutter is drawn. Toggled with `#`.
     hide_line_numbers: bool,
     /// Set when the buffer currently holds the single blank placeholder line
@@ -396,6 +399,20 @@ impl FileView<'_> {
         self.title_alias
             .as_ref()
             .is_some_and(|(path, _)| *path == self.filename)
+    }
+
+    /// Look up the grammar of `file` by `name`, not by its own name (#518).
+    pub(crate) fn set_typed_file(&mut self, file: &Path, name: &Path) {
+        self.typed_file = Some((file.to_path_buf(), name.to_path_buf()));
+    }
+
+    /// The name that says what type the file being shown is: its own,
+    /// unless `--type` gave it a type.
+    pub(crate) fn type_name(&self) -> &Path {
+        match &self.typed_file {
+            Some((file, name)) if *file == self.filename => name,
+            _ => &self.filename,
+        }
     }
 
     /// The file being shown.
@@ -575,7 +592,7 @@ impl FileView<'_> {
         self.highlighter = coloured
             .then(|| match &self.mime {
                 Some(mime) => Highlighter::for_mime(self.theme, mime, &self.source),
-                None => Highlighter::for_file(self.theme, &self.filename, &self.source),
+                None => Highlighter::for_file(self.theme, self.type_name(), &self.source),
             })
             .flatten();
     }

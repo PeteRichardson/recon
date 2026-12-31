@@ -532,6 +532,187 @@ fn the_built_in_views_with_lines_work_on_a_dash_path() {
     assert_eq!(columns[0], columns[1], "{table}");
 }
 
+/// The lines of `sort -r`, as a view that a `[[filetype]]` row can name.
+const UPSIDE: &str = "[commands]\nupside = [\"sort\", \"-r\", \"{file}\"]\n";
+
+/// #518: `--type` gives stdin the view of the user's own row for that type.
+/// Without it, stdin has no type and its lines stay as they come.
+#[test]
+fn a_type_gives_a_dash_path_the_view_of_its_own_row() {
+    let config = format!("{UPSIDE}[[filetype]]\nglob = \"*.json\"\nviews = [\"upside\"]\n");
+    let shown = |name: &str, args: &[&str]| {
+        let (out, left) = recon_with_commands(name, &config, args, b"a\nb\n");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        assert_eq!(left, Vec::<PathBuf>::new());
+        text(&out.stdout)
+    };
+
+    assert_eq!(shown("type_none", &["-b", "-"]), "a\nb\n");
+    assert_eq!(shown("type_json", &["-b", "--type", "json", "-"]), "b\na\n");
+    // `--raw` asks for the lines as they are, whatever the type.
+    assert_eq!(
+        shown("type_raw", &["-b", "--raw", "--type", "json", "-"]),
+        "a\nb\n"
+    );
+    // `--follow` reads raw lines, as it does for a file.
+    assert_eq!(
+        shown("type_follow", &["-b", "-f", "--type", "json", "-"]),
+        "a\nb\n"
+    );
+}
+
+/// #518: an extension acts as the file `stdin.EXT`, in no folder, so a glob
+/// with a `/` does not match it. A MIME type is not a file name, so only a
+/// `mime` row matches it.
+#[test]
+fn a_type_matches_a_row_by_glob_or_by_mime_type() {
+    let row = |line: &str| format!("{UPSIDE}[[filetype]]\n{line}\nviews = [\"upside\"]\n");
+    for (name, line, value, wanted) in [
+        ("type_folder_glob", "glob = \"**/*.json\"", "json", "a\nb\n"),
+        ("type_own_glob", "glob = \"*.mine\"", ".mine", "b\na\n"),
+        (
+            "type_ext_mime",
+            "mime = \"application/json\"",
+            "json",
+            "b\na\n",
+        ),
+        (
+            "type_mime",
+            "mime = \"application/json\"",
+            "application/json",
+            "b\na\n",
+        ),
+        (
+            "type_mime_glob",
+            "glob = \"*.json\"",
+            "application/json",
+            "a\nb\n",
+        ),
+        ("type_other", "glob = \"*.json\"", "rs", "a\nb\n"),
+    ] {
+        let args = ["-b", "--type", value, "-"];
+        let (out, _) = recon_with_commands(name, &row(line), &args, b"a\nb\n");
+        assert_eq!(text(&out.stdout), wanted, "{name}: {}", text(&out.stderr));
+    }
+}
+
+/// #518: with a type but no view for it, each line of stdin still comes out
+/// before the next one goes in.
+#[test]
+fn a_type_with_no_view_still_streams_a_dash_path() {
+    use std::io::{BufRead as _, BufReader};
+
+    let home = config_home(&fixture("type_streams"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_recon"))
+        .args(["-b", "--type", "json", "-"])
+        .env("XDG_CONFIG_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn recon");
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+
+    stdin.write_all(b"one\n").expect("write");
+    assert_eq!(lines.next().expect("a line").expect("utf-8"), "one");
+    drop(stdin);
+    assert!(child.wait().expect("wait").success());
+}
+
+/// Rust whose comment holds a line that only a parser knows is no function.
+const RUST: &[u8] = b"/*\nfn no() {}\n*/\nfn yes() {}\n";
+
+/// #518: a code filter reads stdin, and a file whose name hides its type,
+/// with the grammar of the given type.
+#[test]
+fn a_type_gives_a_code_filter_its_grammar() {
+    let dir = fixture("type_code");
+    let home = config_home(&dir);
+    let hidden = dir.join("hidden.txt");
+    fs::write(&hidden, RUST).expect("write");
+    let hidden = hidden.to_str().expect("utf-8");
+    let functions = |value: &str, path: &str| {
+        let args = ["-b", "--no-neighbors", "--set", "code:functions"];
+        let args = [&args[..], &["--type", value, path]].concat();
+        let out = recon(&home, &args, RUST);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+
+    for path in ["-", hidden] {
+        assert_eq!(functions("rs", path), "fn yes() {}\n", "{path}");
+        assert_eq!(functions("text/x-rust", path), "fn yes() {}\n", "{path}");
+    }
+}
+
+/// #518: the type wins over a file's name and over its magic bytes, for its
+/// row and for the delimiter of the table view.
+#[test]
+fn a_type_wins_over_the_name_and_the_first_bytes_of_a_file() {
+    let config = format!(
+        "{UPSIDE}[[filetype]]\nmime = \"application/json\"\nviews = [\"upside\"]\n\
+         [[filetype]]\nglob = \"*.png\"\nviews = [\"hex\"]\n"
+    );
+    let dir = fixture("type_file_input");
+    let named = dir.join("not-a-picture.png");
+    fs::write(&named, "a\nb\n").expect("write");
+    // The magic bytes of a PDF.
+    let magic = dir.join("magic");
+    fs::write(&magic, "%PDF-1\nb\n").expect("write");
+    let shown = |name: &str, args: &[&str]| {
+        let (out, _) = recon_with_commands(name, &config, args, b"");
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+
+    let named = named.to_str().expect("utf-8");
+    assert_eq!(
+        shown("type_name", &["-b", "--type", "json", named]),
+        "b\na\n"
+    );
+    let magic = magic.to_str().expect("utf-8");
+    assert_eq!(
+        shown("type_magic", &["-b", "--type", "json", magic]),
+        "b\n%PDF-1\n"
+    );
+
+    let tabs = dir.join("tabs.txt");
+    fs::write(&tabs, "name\tsize\nlonger name\t1\n").expect("write");
+    let tabs = tabs.to_str().expect("utf-8");
+    let table = shown(
+        "type_tsv",
+        &["-b", "--view", "table", "--type", "tsv", tabs],
+    );
+    assert!(!table.contains('\t'), "{table}");
+}
+
+/// #518: a type is for one file. A folder or a list has many, and a wrong
+/// value stops the run too.
+#[test]
+fn a_type_is_refused_for_more_than_one_file() {
+    let dir = fixture("type_refused");
+    let home = config_home(&dir);
+    let refusal = |args: &[&str]| {
+        let out = recon(&home, args, b"");
+        assert_ne!(out.status.code(), Some(0));
+        assert_eq!(text(&out.stdout), "");
+        text(&out.stderr)
+    };
+
+    let wanted = "--type needs one file, or -";
+    for args in [
+        &["-b", "--type", "json", dir.to_str().expect("utf-8")][..],
+        &["-b", "--type", "json"],
+        &["-b", "--type", "json", "--files-from", "-"],
+    ] {
+        let err = refusal(args);
+        assert!(err.contains(wanted), "{args:?}: {err}");
+    }
+    let err = refusal(&["-b", "--type", "text/nonsense", "-"]);
+    assert!(err.contains("is not a MIME type that recon gives"), "{err}");
+}
+
 /// #802: a Ctrl-C or a SIGTERM before stdin ends still kills the run as the
 /// signal does, but the copy of the input does not stay in `$TMPDIR`: it can
 /// be private.

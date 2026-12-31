@@ -497,6 +497,14 @@ fn detect_mime(mime: &str) -> Option<&'static SyntaxReference> {
     not_plain(find(token).or_else(|| find(token.rsplit_once('+')?.1))?)
 }
 
+/// Whether the grammar of `path`'s name is the one of MIME type `mime`
+/// (#518).
+pub(crate) fn speaks(path: &Path, mime: &str) -> bool {
+    by_name(path)
+        .zip(detect_mime(mime))
+        .is_some_and(|(named, typed)| std::ptr::eq(named, typed))
+}
+
 /// The colouring of one file, filled in as lines are asked for.
 ///
 /// Holds the grammar's running state and one slot per source line. Built by

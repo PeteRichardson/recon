@@ -29,6 +29,7 @@ pub mod filtersets;
 pub(crate) mod fixtures;
 mod follow;
 pub mod generate;
+pub mod given_type;
 pub mod help;
 mod hex;
 pub mod keymap;

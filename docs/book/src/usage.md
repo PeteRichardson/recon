@@ -85,6 +85,8 @@ Options:
           Ignore the views: read the raw lines of each file
       --view <NAME>
           Show each file in the view NAME, not the first view of its cycle
+      --type <TYPE>
+          Read PATH, one file or `-`, as a file of type TYPE
   -x, --fail-fast
           In batch mode, stop at the first file that fails: a file that cannot
           be read, or whose view fails. The exit status is 2

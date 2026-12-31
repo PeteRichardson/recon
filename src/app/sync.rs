@@ -36,7 +36,7 @@ impl App<'_> {
         // A pass judges the lines of the document this replaces.
         self.filtering.stop();
         self.code_item.shows(self.view.filename());
-        self.document = Document::for_file(self.view.filename(), lines);
+        self.document = Document::for_file(self.view.type_name(), lines);
         self.set_mode(mode);
         let reveals = self.kept_reveals.loaded(self.view.filename(), stamp);
         self.document.set_reveals(reveals);

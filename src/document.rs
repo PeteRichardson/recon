@@ -107,7 +107,8 @@ impl Document {
     }
 
     /// A document over `lines` read from `path`, so that a code filter
-    /// can ask which grammar to parse them with.
+    /// can ask which grammar to parse them with. Only the name counts, so it
+    /// can be one that stands for the file's type (#518).
     #[must_use]
     pub fn for_file(path: &Path, lines: impl Into<Arc<Lines>>) -> Self {
         Self {
@@ -121,14 +122,15 @@ impl Document {
     /// line-end stripping — and the error instead of a placeholder message,
     /// which is what batch mode needs and the widget wraps.
     pub fn read(path: &Path) -> io::Result<Self> {
-        Self::read_with_threshold(path, INDEX_BYTES)
+        Self::read_as(path, path, INDEX_BYTES)
     }
 
-    /// `read`, with an index from `threshold` bytes (#51), as
-    /// `read_lines_with_threshold` reads.
-    pub(crate) fn read_with_threshold(path: &Path, threshold: u64) -> io::Result<Self> {
+    /// `read`, with the grammar of the name `type_path` (#518), and an
+    /// index from `threshold` bytes (#51), as `read_lines_with_threshold`
+    /// reads.
+    pub(crate) fn read_as(path: &Path, type_path: &Path, threshold: u64) -> io::Result<Self> {
         Ok(Self::for_file(
-            path,
+            type_path,
             read_lines_with_threshold(path, threshold)?,
         ))
     }

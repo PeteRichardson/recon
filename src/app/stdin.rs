@@ -6,7 +6,10 @@
 
 use super::App;
 use super::finish::size;
+use super::loading::Landing;
 use crate::stdin::{LABEL, State, StdinFile};
+use crate::views::Extent;
+use std::path::Path;
 
 /// The file stdin is copied into, and the state the title last showed.
 pub(super) struct Stdin {
@@ -52,6 +55,19 @@ impl App<'_> {
         (self.stdin.is_some() && self.view.shows_title_alias()).then_some(LABEL)
     }
 
+    /// Show the view of `path`, stdin's file, again (#518): no more of it
+    /// comes, and a view of what had come before can be cut short, or can
+    /// have failed.
+    fn view_whole_stdin(&mut self, path: &Path) {
+        // Raw lines, after a view that failed, are not the view's lines.
+        let landing = if self.loading.shows_raw() {
+            Landing::Top
+        } else {
+            Landing::Keep(self.cursor_source())
+        };
+        self.open_view(path, Extent::Full, landing);
+    }
+
     /// Take what the copy did since the last call, and say whether the
     /// screen changed: a new title, or a size passed. Once the copy is
     /// over, nothing more can change, and it is not asked again.
@@ -70,6 +86,10 @@ impl App<'_> {
             self.view.set_title_alias(stdin.file.path(), text.clone());
             let stopped = matches!(state, State::Stopped(_));
             stdin.shown = state;
+            let path = self.view.filename().to_path_buf();
+            if self.stdin_label().is_some() && self.loading.wants_a_view(&path) {
+                self.view_whole_stdin(&path);
+            }
             if stopped {
                 log::error!("stdin: {text}");
                 self.report(&text, true);

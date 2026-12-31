@@ -621,6 +621,15 @@ pub struct Config {
     #[arg(long, value_name = "NAME")]
     pub view: Option<String>,
 
+    /// Read PATH, one file or `-`, as a file of type TYPE.
+    ///
+    /// TYPE is an extension (`json`), or a MIME type when it contains a `/`
+    /// (`application/json`). It wins over the file's name and its first
+    /// bytes, for the views, the colours, the code items and the delimiter
+    /// of the table view. The hand-off keeps the file's own type.
+    #[arg(long = "type", value_name = "TYPE")]
+    pub given_type: Option<crate::given_type::GivenType>,
+
     /// In batch mode, stop at the first file that fails: a file that cannot
     /// be read, or whose view fails. The exit status is 2.
     ///
@@ -1305,6 +1314,9 @@ pub enum ConfigError {
     ViewOnRawRun(&'static str),
     /// `--follow` with a directory: follow mode follows one file (#493).
     FollowNeedsOneFile,
+    /// `--type` with a directory or `--files-from` (#518): one type is for
+    /// one file.
+    TypeNeedsOneFile,
     /// `-` as `PATH` with an `--emit` other than `lines` (#517). `files`
     /// is told of `--files-from -`, which is what `-` meant before.
     DashNeedsLines,
@@ -1479,6 +1491,10 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::FollowNeedsOneFile => write!(f, "{FOLLOW_NEEDS_ONE_FILE}"),
+            Self::TypeNeedsOneFile => write!(
+                f,
+                "--type needs one file, or -, not a directory or --files-from"
+            ),
             Self::TourWith { asked, flag, why } => {
                 write!(f, "{asked} cannot be used with {flag}: {why}")
             }
@@ -1858,6 +1874,13 @@ impl Config {
                 .is_some_and(|emit| emit != crate::emit::Emit::Lines)
         {
             return Err(ConfigError::DashNeedsLines);
+        }
+        // The current directory too: with no `PATH`, there is no one file.
+        if self.given_type.is_some()
+            && (self.files_from.is_some()
+                || std::path::Path::new(self.path_or_current_dir()).is_dir())
+        {
+            return Err(ConfigError::TypeNeedsOneFile);
         }
         // A `PATH` that names a directory. Batch mode refuses a list from
         // `--files-from`, or the current directory, itself.
@@ -2726,6 +2749,30 @@ mod tests {
 
         let raw = parse_clean(["recon", "--raw", "--view", "raw", "a.log"]).expect("parses");
         assert!(raw.check_flags().is_ok());
+    }
+
+    /// One type is for one file (#518): not for a folder, which no `PATH`
+    /// means too, and not for a list.
+    #[test]
+    fn a_type_for_more_than_one_file_is_refused() {
+        for args in [
+            &["recon", "--type", "json"][..],
+            &["recon", "--type", "json", "src"],
+            &["recon", "--type", "json", "--files-from", "list"],
+        ] {
+            let err = parse_clean(args.iter().copied())
+                .expect("parses")
+                .check_flags()
+                .expect_err("refused");
+            assert_eq!(
+                err.to_string(),
+                "--type needs one file, or -, not a directory or --files-from"
+            );
+        }
+        for path in ["-", "Cargo.toml"] {
+            let one = parse_clean(["recon", "--type", "json", path]).expect("parses");
+            assert!(one.check_flags().is_ok(), "{path}");
+        }
     }
 
     /// `--view NAME` is checked against the view table at startup (#651):

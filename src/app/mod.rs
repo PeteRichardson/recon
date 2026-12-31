@@ -455,6 +455,9 @@ impl App<'_> {
         // `set_theme` after it would look it up a second time (#186). Here
         // there is nothing shown yet, so this costs nothing.
         view.set_theme(config.syntax_theme());
+        if let Some((file, name)) = startup.table.typed_file() {
+            view.set_typed_file(file, name);
+        }
 
         // Created here rather than lazily on the first `o`: the sender has to
         // outlive every launcher clone, and a channel built on demand would
