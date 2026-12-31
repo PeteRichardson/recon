@@ -922,6 +922,20 @@ pub(crate) struct CodeItems {
     pub(crate) leads: Vec<Lead>,
 }
 
+impl CodeItems {
+    /// The innermost named code item that holds `row` (#797): the last one
+    /// to start on or before it that has not ended. A code item with no
+    /// extent holds its own line. A section holds nothing: recon knows its
+    /// heading but not where it ends.
+    pub(crate) fn name_at(&self, row: usize) -> Option<&Name> {
+        let started = self.names.partition_point(|name| name.row <= row);
+        self.names[..started]
+            .iter()
+            .rev()
+            .find(|name| name.end >= row && name.kind != Kind::Section)
+    }
+}
+
 /// The lead comment of one code item (#783): the comment and attribute
 /// lines directly above it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -956,6 +970,8 @@ pub(crate) struct Docstring {
 pub(crate) struct Name {
     /// The line that starts the code item.
     pub(crate) row: usize,
+    /// The end line of its extent, or `row` when it has none.
+    pub(crate) end: usize,
     pub(crate) kind: Kind,
     pub(crate) text: String,
     /// What comes before `text` in the qualified name (#796): the nearest
@@ -1284,6 +1300,7 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
             text.truncate(text.trim_end().len());
             let name = Name {
                 row,
+                end: row,
                 kind,
                 text,
                 parent: String::new(),
@@ -1340,6 +1357,7 @@ fn syntect_items(syntax: &SyntaxReference, lines: &Lines) -> CodeItems {
         .map(|(name, _)| name)
         .collect();
     mark_methods(&mut kinds, &extents, &mut names);
+    mark_ends(&extents, &mut names);
     let leads = comment_leads(&kinds, &comment);
     CodeItems {
         kinds,
@@ -1418,6 +1436,21 @@ fn mark_methods(kinds: &mut [KindSet], extents: &[Extent], names: &mut [Name]) {
     for name in names {
         if name.kind == Kind::Function && kinds[name.row].contains(Kind::Method) {
             name.kind = Kind::Method;
+        }
+    }
+}
+
+/// Give each name the end line of its extent (#797). The names of one line
+/// are in column order, so the first takes the longest extent that starts
+/// there, and one with no extent left ends on its own line.
+fn mark_ends(extents: &[Extent], names: &mut [Name]) {
+    let mut by_start = extents.to_vec();
+    by_start.sort_by_key(|extent| (extent.start, std::cmp::Reverse(extent.end)));
+    let mut by_start = by_start.into_iter().peekable();
+    for name in names {
+        while by_start.next_if(|extent| extent.start < name.row).is_some() {}
+        if let Some(extent) = by_start.next_if(|extent| extent.start == name.row) {
+            name.end = extent.end;
         }
     }
 }
@@ -2252,6 +2285,95 @@ func main() {}
                 (9, Kind::Function, "main"),
             ])
         );
+    }
+
+    // ---- the code item at a row (#797) ------------------------------------
+
+    /// The qualified name of the code item that holds each row of `text`.
+    #[cfg(feature = "tree-sitter")]
+    fn names_at(name: &str, text: &str) -> Vec<String> {
+        let lines = Lines::from_text(text.to_string());
+        let items = code_items(Path::new(name), &lines).expect("a grammar claims the file");
+        (0..lines.len())
+            .map(|row| {
+                items
+                    .name_at(row)
+                    .map(|name| format!("{}{}", name.parent, name.text))
+                    .unwrap_or_default()
+            })
+            .collect()
+    }
+
+    /// The innermost code item holds a row, a code item on one line holds
+    /// its own line, and nothing holds a row between code items.
+    #[test]
+    #[cfg(feature = "tree-sitter")]
+    fn the_innermost_code_item_holds_a_row() {
+        let text = "\
+use std::fmt;
+
+struct Circle;
+
+impl Circle {
+    const SIDES: u8 = 0;
+
+    fn draw(&self) {
+        fn dot() {
+            todo!()
+        }
+        dot();
+    }
+}
+
+fn main() {
+}
+";
+        assert_eq!(
+            names_at("a.rs", text),
+            [
+                "",
+                "",
+                "Circle",
+                "",
+                "Circle",
+                "Circle::SIDES",
+                "Circle",
+                "Circle::draw",
+                "draw::dot",
+                "draw::dot",
+                "draw::dot",
+                "Circle::draw",
+                "Circle::draw",
+                "Circle",
+                "",
+                "main",
+                "main",
+            ]
+        );
+    }
+
+    /// Two code items that start on one line: each row gets the name of
+    /// the one that holds it, not of the other.
+    #[test]
+    #[cfg(feature = "tree-sitter")]
+    fn code_items_that_start_on_one_line_keep_their_own_names() {
+        let text = "\
+class A { func b() {
+    work()
+  }
+  func c() {}
+}
+";
+        assert_eq!(names_at("a.swift", text), ["A.b", "A.b", "A.b", "A.c", "A"]);
+    }
+
+    /// A Markdown heading has no extent: its own line does not name it,
+    /// as the text under it would then have no name.
+    #[test]
+    fn a_heading_holds_no_row() {
+        let lines = Lines::from_text("# Title\n\ntext\n".to_string());
+        let items = code_items(Path::new("a.md"), &lines).expect("a grammar claims the file");
+        assert!((0..lines.len()).all(|row| items.name_at(row).is_none()));
     }
 
     // ---- extents (#610) ---------------------------------------------------

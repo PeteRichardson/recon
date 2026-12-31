@@ -281,6 +281,7 @@ pub(super) fn code_items(syntax: &str, lines: &Lines) -> Option<CodeItems> {
                 start,
                 Name {
                     row: start.row,
+                    end,
                     kind,
                     text: name_text(name, text).to_owned(),
                     parent: parent(item, &items, &by_node, text)

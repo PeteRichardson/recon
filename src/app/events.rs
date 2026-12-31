@@ -32,6 +32,7 @@ impl App<'_> {
             | self.poll_follow()
             | self.poll_changed()
             | self.poll_filtering()
+            | self.poll_code_items()
             | self.poll_stdin()
             | self.poll_links()
             | self.poll_spool()

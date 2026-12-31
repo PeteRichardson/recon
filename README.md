@@ -2314,6 +2314,31 @@ margin's edge like a held `j` would, in `config.toml`:
 center_jumps = false
 ```
 
+In a source file, the status line starts with the **code item that holds the
+cursor**, such as `App::draw` or `AppStore.perform`, when the file view has the
+focus. It is the innermost code item whose lines hold the cursor's line, with
+its parent in the languages that recon reads with tree-sitter (see
+[code filters](#code-filters)). Between two methods it is the type or the impl
+around them, and between two items at the top of the file there is no name.
+
+- The lines of an item go from its first line to its end line. The lead comment
+  and the attribute lines above it are not part of it. A Markdown heading has no
+  end line, so it gives no name.
+- recon finds the code items in the background, so the file shows first and the
+  name can come a moment later. A file that you only preview from the explorer
+  gets no name.
+- On a narrow screen the filter counts stay. The directory goes first, then the
+  parent, then the end of the name.
+- A file that you follow (`Ctrl-t`) and a file over 10 MiB are not scanned for
+  the name. They have one only when a code filter or `D` found their code items.
+
+To turn it off:
+
+```toml
+[view]
+code_item = false
+```
+
 A file longer than the pane gets a **minimap** at the right of its text, inside
 the border: the whole file in the height of the pane. From the left, it is a
 grey rule, a column of search hits and a column of filter matches.
@@ -3908,7 +3933,7 @@ needs every line's answer at once — see *Code filters*.
   `CLI > env > file > defaults` precedence chain. The settings so far are
   `background` and `warnings` at the top level, the two editor templates
   below, `[batch] fail_fast`, `[clipboard] command`, `[filters] palette`, `[index] auto`, `[layout] hide_panes`,
-  `[spool] dir`, `[stdin] delete_temp_file`, `[syntax] theme`, `[view] center_jumps`, `[view] comment_lines`, `[view] minimap`, `[view] scrollbar`, and the action names in
+  `[spool] dir`, `[stdin] delete_temp_file`, `[syntax] theme`, `[view] center_jumps`, `[view] code_item`, `[view] comment_lines`, `[view] minimap`, `[view] scrollbar`, and the action names in
   `[keymap]`; every other key in the file is reported as an unknown key. Settings land one issue at a time
   against github issue #18; see
   `docs/specs/2026-08-22-configuration-mechanism.md` for the rules and the list

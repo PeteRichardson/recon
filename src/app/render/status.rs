@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::document::Mode;
 use crate::widgets::Focus;
 use crate::widgets::elide_left;
-use ratatui::prelude::{Color, Style};
+use ratatui::prelude::{Color, Modifier, Style};
 use std::fmt::Write as _;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -73,6 +73,18 @@ const SEARCH_BADGE_MAX: usize = 32;
 pub(in crate::app) const VISUAL_BADGE_TEXT: &str = " VISUAL ";
 
 pub(in crate::app) const VLINE_BADGE_TEXT: &str = " V-LINE ";
+
+/// The name of the code item that holds the cursor (#797). A colour of its
+/// own, so that it does not read as part of the filter state after it, and
+/// no block, because it is not a mode.
+pub(in crate::app) const CODE_ITEM_STYLE: Style =
+    Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+
+/// What separates that name from the rest of the row.
+const CODE_ITEM_GAP: &str = "   ";
+
+/// The fewest columns an elided name is shown in.
+const CODE_ITEM_MIN: usize = 4;
 
 /// A one-off message shown on the status row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,7 +274,11 @@ impl App<'_> {
             None => elide_left(&self.explorer_dir().display().to_string(), room),
         };
         if status.is_empty() {
-            return tail(width);
+            return if width > 1 {
+                tail(width)
+            } else {
+                String::new()
+            };
         }
         // Two spaces of separation, and the path only gets what survives the
         // status text. Too narrow for any of it and the path is dropped
@@ -272,6 +288,38 @@ impl App<'_> {
             Some(room) if room > 1 => format!("{status}  {}", tail(room)),
             _ => status,
         }
+    }
+
+    /// The bottom row with the name of the code item that holds the cursor
+    /// in front (#797), and how many columns that name takes.
+    ///
+    /// The name gives way to the filter state, which cannot degrade, and the
+    /// directory gives way to the name. A qualified name with too little
+    /// room loses its parent first, then its end.
+    pub(in crate::app) fn status_row(&self, width: usize) -> (String, usize) {
+        let Some(item) = self.code_item_at_cursor() else {
+            return (self.status_bar_text(width), 0);
+        };
+        let room = match UnicodeWidthStr::width(self.status_text().as_str()) {
+            0 => width,
+            counts => width.saturating_sub(counts + CODE_ITEM_GAP.len()),
+        };
+        let qualified = format!("{}{}", item.parent, item.text);
+        let name = if UnicodeWidthStr::width(qualified.as_str()) <= room {
+            qualified
+        } else {
+            elide_right(&item.text, room)
+        };
+        let taken = UnicodeWidthStr::width(name.as_str());
+        // One letter and an ellipsis name nothing.
+        if name.ends_with('…') && taken < CODE_ITEM_MIN {
+            return (self.status_bar_text(width), 0);
+        }
+        let rest = self.status_bar_text(width.saturating_sub(taken + CODE_ITEM_GAP.len()));
+        if rest.is_empty() {
+            return (name, taken);
+        }
+        (format!("{name}{CODE_ITEM_GAP}{rest}"), taken)
     }
 
     /// The two status rows while a tour runs (#673, #683): `None` outside

@@ -191,6 +191,31 @@ impl Document {
         )
     }
 
+    /// Whether the grammar pass has run.
+    pub(crate) fn has_code_items(&self) -> bool {
+        self.code_items.is_some()
+    }
+
+    /// The grammar pass over the lines as they are now, to run on another
+    /// thread (#797). Its answer is for `take_code_items`.
+    pub(crate) fn code_item_scan(&self) -> impl FnOnce() -> Arc<CodeItems> + Send + use<> {
+        let lines = Arc::clone(&self.lines);
+        let path = self.path.clone();
+        move || code_items(path.as_deref(), &lines)
+    }
+
+    /// Keep the answer of a `code_item_scan` of these lines, unless a code
+    /// filter or a jump made the pass first.
+    pub(crate) fn take_code_items(&mut self, found: Arc<CodeItems>) {
+        self.code_items.get_or_insert(found);
+    }
+
+    /// The innermost named code item that holds `row`, once the grammar
+    /// pass has run.
+    pub(crate) fn code_item_at(&self, row: usize) -> Option<&syntax::Name> {
+        self.code_items.as_deref()?.name_at(row)
+    }
+
     /// After the verdicts are written from row 0: what they depend on, and
     /// what depends on them.
     fn verdicts_written(&mut self, filters: &ActiveFilters) {

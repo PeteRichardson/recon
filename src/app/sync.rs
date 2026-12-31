@@ -35,6 +35,7 @@ impl App<'_> {
         let mode = self.document.mode();
         // A pass judges the lines of the document this replaces.
         self.filtering.stop();
+        self.code_item.forget();
         self.document = Document::for_file(self.view.filename(), lines);
         self.set_mode(mode);
         let reveals = self.kept_reveals.loaded(self.view.filename(), stamp);
