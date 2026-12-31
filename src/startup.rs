@@ -79,6 +79,18 @@ impl Startup {
         }
         Ok(())
     }
+
+    /// Give `PATH` the type of `--type` (#518), if there is one. Call it
+    /// once `PATH` is what the session reads: for `-`, the file stdin is
+    /// copied into. Only that file in the TUI, where the explorer opens
+    /// others.
+    pub fn give_type(&mut self, batch: bool) {
+        if let Some(kind) = self.config.given_type.clone() {
+            let path = std::path::Path::new(self.config.path_or_current_dir());
+            let path = (!batch).then(|| crate::path::lexical_absolute(path));
+            self.table = std::sync::Arc::new(self.table.with_given_type(path, kind));
+        }
+    }
 }
 
 /// The folder that keeps the index of each project between sessions

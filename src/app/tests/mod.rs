@@ -613,6 +613,7 @@ mod filtering;
 mod filters;
 mod focus;
 mod follow;
+mod given_type;
 mod hbar;
 mod hex;
 mod hiding;

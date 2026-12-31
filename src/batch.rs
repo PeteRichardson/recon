@@ -97,8 +97,11 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         }
     };
     // Before any input is read, as the filters are: an unknown view or one
-    // this run cannot read stops it here (#651).
-    let view = config.view_choice(&startup.table, true)?;
+    // this run cannot read stops it here (#651). `--follow` reads raw lines,
+    // for stdin with a `--type` too (#518).
+    let view = config
+        .view_choice(&startup.table, true)?
+        .or(config.follow.then_some(View::Raw));
     let reading = Reading {
         table: Arc::clone(&startup.table),
         spooling: Spooling {
@@ -109,7 +112,7 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
         fail_fast: config.fail_fast(),
     };
     // `check_flags` has refused `-` with any `--emit` but `lines`. Stdin
-    // is always followed, so `--follow` changes nothing here.
+    // is always followed, so `--follow` only turns off a view.
     if config.path_is_stdin() {
         // `stream_stdin` flushes when no input waits, as `BufReader::buffer`
         // shows. `Stdin` keeps its own buffer private.
@@ -135,6 +138,7 @@ pub fn run(startup: &Startup, out: &mut impl Write, stop: &AtomicBool) -> Result
     if config.follow {
         return follow_lines(
             &inputs,
+            &startup.table,
             &filters,
             config.line_numbers,
             out,
@@ -377,7 +381,8 @@ fn collect_lines(
 /// line at a time cannot give, so with one enabled stdin is read to its
 /// end first, as `q` under `--emit lines` reads a file (#351). So does a
 /// require filter, which is a condition on the whole input (#547), and a
-/// `--view` other than raw, whose lines are what the filters read (#802).
+/// view other than raw, from `--view` or from `--type`, whose lines are what
+/// the filters read (#802, #518).
 /// Otherwise each line is filtered as it comes: see [`stream_stdin`].
 fn collect_stdin<R: io::Read>(
     stdin: io::BufReader<R>,
@@ -389,11 +394,11 @@ fn collect_stdin<R: io::Read>(
 ) -> Exit {
     let mut emitted = 0;
     let require = require_matcher(filters);
-    let view = reading.view.filter(|view| *view != View::Raw);
+    let view = stdin_view(reading);
     let (read, written) = if view.is_some() || filters.needs_kinds() || require.is_some() {
         let whole = match view {
             Some(view) => stdin_in_view(stdin, view, reading),
-            None => stdin_whole(stdin)
+            None => stdin_whole(stdin, &reading.table)
                 .map(|document| (document, None))
                 .map_err(Failure::Read),
         };
@@ -427,6 +432,15 @@ fn collect_stdin<R: io::Read>(
         failed,
         written: written.and_then(|()| out.flush()),
     }
+}
+
+/// The view other than raw that `reading` gives stdin, if there is one:
+/// `--view NAME`, else the first view with lines of the row for `--type`.
+fn stdin_view(reading: &Reading) -> Option<View> {
+    reading
+        .view
+        .or_else(|| reading.table.stdin_view())
+        .filter(|view| *view != View::Raw)
 }
 
 /// Filter `stdin` one line at a time, so a stream that never ends (`log
@@ -478,11 +492,11 @@ fn stream_stdin<R: io::Read>(
 }
 
 /// Every line of `stdin`, as a document a code filter can parse.
-fn stdin_whole(mut stdin: impl BufRead) -> io::Result<Document> {
+fn stdin_whole(mut stdin: impl BufRead, table: &Table) -> io::Result<Document> {
     let mut bytes = Vec::new();
     stdin.read_to_end(&mut bytes)?;
     Ok(Document::for_file(
-        Path::new(crate::stdin::LABEL),
+        table.type_path(Path::new(crate::stdin::LABEL)),
         Lines::from_bytes(bytes),
     ))
 }
@@ -496,14 +510,16 @@ fn stdin_in_view(
 ) -> Result<(Document, Option<WholeCopy>), Failure> {
     let copy = WholeCopy::of(stdin).map_err(Failure::Read)?;
     let lines = view_lines(copy.path(), view, document::INDEX_BYTES, reading)?;
-    let document = Document::for_file(Path::new(crate::stdin::LABEL), lines);
+    let label = Path::new(crate::stdin::LABEL);
+    let document = Document::for_file(reading.table.type_path(label), lines);
     Ok((document, Some(copy)))
 }
 
 /// `path` read and evaluated against `filters` in hide mode, which is batch
 /// mode's only mode.
-fn read_hidden(path: &Path, filters: &ActiveFilters) -> io::Result<Document> {
-    Ok(hidden(Document::read(path)?, filters))
+fn read_hidden(path: &Path, table: &Table, filters: &ActiveFilters) -> io::Result<Document> {
+    let document = Document::read_as(path, table.type_path(path), document::INDEX_BYTES)?;
+    Ok(hidden(document, filters))
 }
 
 /// `document` evaluated against `filters` in hide mode.
@@ -535,6 +551,7 @@ fn lines_summary(emitted: usize, subject: &str) -> String {
 /// A directory, or a list of more than one file: follow mode follows one.
 pub(crate) fn follow_lines(
     inputs: &Inputs,
+    table: &Table,
     filters: &ActiveFilters,
     line_numbers: bool,
     out: &mut impl Write,
@@ -550,7 +567,7 @@ pub(crate) fn follow_lines(
     };
     let subject = file_label(&path);
     let read = |warnings: &mut _| {
-        read_hidden(&path, filters)
+        read_hidden(&path, table, filters)
             .map_err(|err| warn(warnings, &path, &err))
             .ok()
     };
@@ -867,10 +884,11 @@ impl Failure {
 /// `path` as batch mode filters it (#651): in the view `reading` gives
 /// it, else as raw lines.
 fn read_in_view(path: &Path, index_bytes: u64, reading: &Reading) -> Result<Document, Failure> {
+    let type_path = reading.table.type_path(path);
     match command_view(path, reading) {
-        None => Document::read_with_threshold(path, index_bytes).map_err(Failure::Read),
+        None => Document::read_as(path, type_path, index_bytes).map_err(Failure::Read),
         Some(view) => view_lines(path, view, index_bytes, reading)
-            .map(|lines| Document::for_file(path, lines)),
+            .map(|lines| Document::for_file(type_path, lines)),
     }
 }
 
@@ -1237,6 +1255,7 @@ mod tests {
         let mut step = 0;
         let exit = follow_lines(
             &inputs,
+            &Table::default(),
             &filters_matching("hit"),
             true,
             &mut out,
@@ -1264,8 +1283,8 @@ mod tests {
 
     /// What `--follow -n --set code:functions` writes for a Rust file that
     /// gets a second function while it is followed, with `no_neighbors`
-    /// as `--no-neighbors` sets it.
-    fn follow_functions(name: &str, no_neighbors: bool) -> Vec<String> {
+    /// as `--no-neighbors` sets it, and `table` as `--type` does.
+    fn follow_functions(name: &str, no_neighbors: bool, table: &Table) -> Vec<String> {
         let inputs = one_file(name, b"fn one() {\n    1;\n}\n");
         let path = inputs.files[0].clone();
         let mut filters = functions_only(ActiveFilters::new());
@@ -1274,13 +1293,21 @@ mod tests {
         }
         let (mut out, mut warnings) = (Vec::new(), Vec::new());
         let mut step = 0;
-        let exit = follow_lines(&inputs, &filters, true, &mut out, &mut warnings, || {
-            step += 1;
-            if step == 1 {
-                append(&path, b"fn two() {\n    2;\n}\n");
-            }
-            step < 2
-        })
+        let exit = follow_lines(
+            &inputs,
+            table,
+            &filters,
+            true,
+            &mut out,
+            &mut warnings,
+            || {
+                step += 1;
+                if step == 1 {
+                    append(&path, b"fn two() {\n    2;\n}\n");
+                }
+                step < 2
+            },
+        )
         .expect("one file");
         assert_eq!(warnings_of(&warnings), "");
         emitted(exit, &out).0
@@ -1291,11 +1318,25 @@ mod tests {
     #[test]
     fn follow_with_no_neighbors_leaves_out_the_end_lines() {
         assert_eq!(
-            follow_functions("batch_follow_end_lines.rs", false),
+            follow_functions("batch_follow_end_lines.rs", false, &Table::default()),
             ["1\tfn one() {", "3\t}", "4\tfn two() {", "6\t}"]
         );
         assert_eq!(
-            follow_functions("batch_follow_no_end_lines.rs", true),
+            follow_functions("batch_follow_no_end_lines.rs", true, &Table::default()),
+            ["1\tfn one() {", "4\tfn two() {"]
+        );
+    }
+
+    /// #518: a followed file is parsed as the type `--type` gives it.
+    #[test]
+    fn follow_uses_the_given_type() {
+        let rust = "rs".parse().expect("a type");
+        assert_eq!(
+            follow_functions(
+                "batch_follow_type",
+                true,
+                &Table::default().with_given_type(None, rust)
+            ),
             ["1\tfn one() {", "4\tfn two() {"]
         );
     }
@@ -1309,6 +1350,7 @@ mod tests {
         let mut step = 0;
         let exit = follow_lines(
             &inputs,
+            &Table::default(),
             &filters_matching("hit"),
             false,
             &mut out,
@@ -1338,6 +1380,7 @@ mod tests {
         let listed = path_inputs(&dir).expect("lists");
         let err = follow_lines(
             &listed,
+            &Table::default(),
             &ActiveFilters::new(),
             false,
             &mut Vec::new(),
@@ -1350,6 +1393,7 @@ mod tests {
         let two = from_stdin("batch_follow_two", &[("a.log", "x"), ("b.log", "y")]);
         let err = follow_lines(
             &two,
+            &Table::default(),
             &ActiveFilters::new(),
             false,
             &mut Vec::new(),
@@ -2452,6 +2496,7 @@ mod tests {
         let mut step = 0;
         let exit = follow_lines(
             &inputs,
+            &Table::default(),
             &near("hit", 1, 1),
             true,
             &mut out,

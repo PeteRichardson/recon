@@ -28,6 +28,25 @@ example a command view to try before a `[[filetype]]` row names it. That
 view shows only the open file. When you open another file, or push `-`, the
 cycle's view comes back.
 
+## Files with no type in their name
+
+recon finds the type of a file from its name and its first bytes. The input
+on stdin has no name, and some files have a name that does not give the type.
+`--type` gives it:
+
+```sh
+curl -s https://example.com/api | recon --type json -
+recon --type csv export.tmp
+```
+
+The value is an extension, or a MIME type if it contains a `/`. recon then
+uses the view cycle, the colours and the code filters of that type. An
+extension matches a `[[filetype]]` row by its `glob` or its `mime`; a MIME
+type matches only by `mime`. `--type` is for one file, or for `-`.
+
+While stdin is open, a command view shows its output for the part that has
+come. When stdin closes, recon runs the view again on all of it.
+
 ## Command views
 
 A *command view* shows a file as the output of a program that you name in

@@ -194,7 +194,8 @@ pub(crate) fn run(job: &Job, cache: Option<&Cache>) -> Done {
     // Read for every file, not only when a row asks: the title shows the
     // type (#467). The cache keeps it to one read per version of the file.
     let head = cached_head(path, cached.as_ref().map(|(cache, key)| (*cache, key)));
-    let facts = head.mime.map(|mime| Facts {
+    // The type the rows matched; `Shown` keeps the file's own, for `o`.
+    let facts = job.table.type_head(path, head).mime.map(|mime| Facts {
         modified,
         size: meta.as_ref().map(std::fs::Metadata::len),
         mime,
@@ -454,7 +455,10 @@ fn try_view(job: &Job, view: View) -> Result<(Contents, Extent, Option<spool::Sp
         // table still falls back to hex, as raw does.
         let (contents, extent, _) = read_view(job, View::Raw);
         return Ok((
-            read::csv_aligned(contents, crate::csv_fmt::delimiter_for_path(path)),
+            read::csv_aligned(
+                contents,
+                crate::csv_fmt::delimiter_for_path(job.table.type_path(path)),
+            ),
             extent,
             None,
         ));

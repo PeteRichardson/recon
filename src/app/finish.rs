@@ -136,6 +136,7 @@ impl App<'_> {
         }
         LinesJob::start(
             self.view.filename(),
+            self.view.type_name(),
             filters,
             self.document.mode(),
             self.line_numbers,
@@ -289,12 +290,14 @@ impl Drop for Streamed {
 impl LinesJob {
     fn start(
         path: &Path,
+        type_name: &Path,
         filters: ActiveFilters,
         mode: Mode,
         line_numbers: bool,
         then: impl FnOnce(Streamed) -> io::Result<Streamed> + Send + 'static,
     ) -> Self {
         let path = path.to_path_buf();
+        let type_name = type_name.to_path_buf();
         let cancel = Arc::new(AtomicBool::new(false));
         let read = Arc::new(AtomicU64::new(0));
         let total = std::fs::metadata(&path).map_or(0, |meta| meta.len());
@@ -302,8 +305,16 @@ impl LinesJob {
         {
             let (path, cancel, read) = (path.clone(), Arc::clone(&cancel), Arc::clone(&read));
             std::thread::spawn(move || {
-                let result = stream(&path, &filters, mode, line_numbers, &cancel, &read)
-                    .and_then(|streamed| streamed.map(then).transpose());
+                let result = stream(
+                    &path,
+                    &type_name,
+                    &filters,
+                    mode,
+                    line_numbers,
+                    &cancel,
+                    &read,
+                )
+                .and_then(|streamed| streamed.map(then).transpose());
                 // The receiver is gone only when the session ended first.
                 let _ = send.send(result);
             });
@@ -346,13 +357,15 @@ impl LinesJob {
 /// Read `path` to its end, and write the lines visible in `mode` to a spool,
 /// each prefixed by its line number and a tab under `-n` — what
 /// `collect_lines` emits from a document held whole, from a file that is
-/// not. `None` when `cancel` stopped it.
+/// not. `None` when `cancel` stopped it. `type_name` is the name that says
+/// the file's type: `path`, or the one `--type` gives (#518).
 ///
 /// A code filter needs the grammar of the whole file, which one line
 /// at a time cannot give, so with one enabled the file is read whole, as
 /// the view reads it when it is promoted.
 pub(super) fn stream(
     path: &Path,
+    type_name: &Path,
     filters: &ActiveFilters,
     mode: Mode,
     line_numbers: bool,
@@ -371,7 +384,7 @@ pub(super) fn stream(
         Ok(())
     };
     let complete = if filters.needs_kinds() {
-        let mut whole = document::Document::read(path)?;
+        let mut whole = document::Document::read_as(path, type_name, document::INDEX_BYTES)?;
         read.store(
             std::fs::metadata(path).map_or(0, |meta| meta.len()),
             Ordering::Relaxed,
@@ -455,9 +468,17 @@ mod tests {
         let file = fixture_file("finish_stream_neighbors.log", b"a\nb\nhit\nc\nd\n");
         let filters = crate::filter::test_support::with_count("hit", 1, 1);
         let (cancel, read) = (AtomicBool::new(false), AtomicU64::new(0));
-        let mut streamed = stream(&file, &filters, Mode::FilteredOnly, true, &cancel, &read)
-            .expect("readable")
-            .expect("not cancelled");
+        let mut streamed = stream(
+            &file,
+            &file,
+            &filters,
+            Mode::FilteredOnly,
+            true,
+            &cancel,
+            &read,
+        )
+        .expect("readable")
+        .expect("not cancelled");
         let mut text = String::new();
         let spool = streamed.spool.as_mut().expect("the spool is there");
         spool.seek(SeekFrom::Start(0)).expect("seek");

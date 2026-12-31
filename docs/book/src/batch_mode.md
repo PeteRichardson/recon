@@ -55,6 +55,14 @@ by experiment in the window, and then use it without change in a script or
 a CI job. `-n` puts the original line number before each line, separated by
 a tab.
 
+With `-` as the path, batch mode filters the lines that come on stdin. A
+code filter must know the language of those lines, and a view must know the
+file type. `--type` gives both:
+
+```sh
+git show HEAD:src/main.rs | recon -b --type rs --set code:functions -
+```
+
 A filter with a neighbor count also prints the lines around each match, as
 grep's `-A` and `-B` do. `--no-neighbors` prints only the matches.
 

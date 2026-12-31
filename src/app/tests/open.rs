@@ -6,7 +6,7 @@ use crate::views::FileType;
 /// Swap in the recording double and hand back a handle the test can read
 /// afterwards. `Rc`, not a clone: the app and the test must see the same
 /// recording, and `Launcher` takes `&self` so no mutability is shared.
-fn record_launches(app: &mut App, launcher: RecordingLauncher) -> Rc<RecordingLauncher> {
+pub(super) fn record_launches(app: &mut App, launcher: RecordingLauncher) -> Rc<RecordingLauncher> {
     let launcher = Rc::new(launcher);
     app.launcher = Box::new(Rc::clone(&launcher));
     launcher

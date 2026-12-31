@@ -7,6 +7,7 @@
 
 use super::View;
 use super::command::{Command, Commands};
+use crate::given_type::GivenType;
 use regex::Regex;
 use serde::Deserialize;
 use std::cell::LazyCell;
@@ -225,6 +226,12 @@ impl Glob {
         };
         self.regex.is_match(&subject)
     }
+
+    /// Whether the glob matches `name`, a file name in no folder: a glob
+    /// with a `/` asks for a folder, so it does not.
+    fn matches_name(&self, name: &Path) -> bool {
+        !self.whole_path && self.matches(name)
+    }
 }
 
 /// What a file's head says about it: the two things a row can ask that
@@ -286,6 +293,18 @@ pub(crate) struct Table {
     rows: Vec<Row>,
     /// `[commands]` in name order: `View::Command(i)` is the `i`th.
     commands: Vec<(String, Command)>,
+    /// `--type` (#518). Here, as the table is what every reader of a file
+    /// asks about its type.
+    given: Option<Given>,
+}
+
+/// The type `--type` gives, and the file that has it.
+#[derive(Debug, Clone)]
+struct Given {
+    /// `None` for every file of the run: a batch run with a type reads
+    /// only one, and stdin's copy has no name before it is made.
+    path: Option<PathBuf>,
+    kind: GivenType,
 }
 
 impl Default for Table {
@@ -398,6 +417,7 @@ impl Table {
         let table = Self {
             rows: user.into_iter().chain(built_in).collect(),
             commands,
+            given: None,
         };
         (table, warnings)
     }
@@ -411,6 +431,54 @@ impl Table {
             views.insert(0, view);
         }
         table
+    }
+
+    /// This table with the type `kind` for the file at `path`, or for every
+    /// file when `path` is `None` (#518).
+    pub(crate) fn with_given_type(&self, path: Option<PathBuf>, kind: GivenType) -> Self {
+        Self {
+            given: Some(Given { path, kind }),
+            ..self.clone()
+        }
+    }
+
+    /// The type `--type` gives the file at `path`, if it gives it one.
+    fn given_type(&self, path: &Path) -> Option<&GivenType> {
+        let given = self.given.as_ref()?;
+        given
+            .path
+            .as_ref()
+            .is_none_or(|only| only == path)
+            .then_some(&given.kind)
+    }
+
+    /// The view batch mode reads stdin in (#518): `batch_view` of the type
+    /// `--type` gives. `None` without one: stdin has no name, so no row
+    /// applies to it, not even a glob for every file.
+    pub(crate) fn stdin_view(&self) -> Option<View> {
+        let label = Path::new(crate::stdin::LABEL);
+        self.given_type(label)?;
+        // Not binary, as far as anyone knows before it is read.
+        self.batch_view(label, Head::default)
+    }
+
+    /// The name that says what type the file at `path` is, for a lookup by
+    /// name: `path`, unless `--type` gives the file a type.
+    pub(crate) fn type_path<'a>(&'a self, path: &'a Path) -> &'a Path {
+        self.given_type(path).map_or(path, GivenType::name)
+    }
+
+    /// The file `--type` gives a type, and the name that says the type, for
+    /// a reader that has no table. `None` when the type is for every file.
+    pub(crate) fn typed_file(&self) -> Option<(&Path, &Path)> {
+        let given = self.given.as_ref()?;
+        Some((given.path.as_deref()?, given.kind.name()))
+    }
+
+    /// What the rows see in place of `real`, the head of the file at `path`:
+    /// its MIME type is the one `--type` gives.
+    pub(crate) fn type_head(&self, path: &Path, real: Head) -> Head {
+        self.given_type(path).map_or(real, |given| given.head(real))
     }
 
     /// The command behind `view`, for a command view.
@@ -450,7 +518,8 @@ impl Table {
     /// has `views`. `head` is asked only when a mime row or a built-in row
     /// is reached, so a glob row costs no read.
     pub(crate) fn row_for(&self, path: &Path, head: impl FnOnce() -> Head) -> usize {
-        self.first(path, head, |row| row.views.is_some())
+        let given = self.given_type(path);
+        self.first(path, given, head, |row| row.views.is_some())
     }
 
     /// The view batch mode reads `path` in (#651): the first view with
@@ -474,30 +543,42 @@ impl Table {
     }
 
     /// Where `o` sends `path`: the hand-off of the first row that matches
-    /// it and has one (#456). `head` is asked as `row_for` asks it.
+    /// it and has one (#456). `head` is asked as `row_for` asks it. A type
+    /// from `--type` does not count: the program gets the real file.
     pub(crate) fn hand_off(&self, path: &Path, head: impl FnOnce() -> Head) -> HandOff {
-        let row = self.first(path, head, |row| row.handoff.is_some());
+        let row = self.first(path, None, head, |row| row.handoff.is_some());
         self.rows[row].handoff.clone().unwrap_or(HandOff::Editor)
     }
 
-    /// The first row that matches `path` and that `sets` accepts. Every
-    /// built-in row sets every key, so the last row is the answer when no
-    /// other is.
+    /// The first row that matches `path`, as a file of type `given` if there
+    /// is one, and that `sets` accepts. Every built-in row sets every key, so
+    /// the last row is the answer when no other is.
     fn first(
         &self,
         path: &Path,
+        given: Option<&GivenType>,
         head: impl FnOnce() -> Head,
         sets: impl Fn(&Row) -> bool,
     ) -> usize {
         // Many rows can ask, but `head` runs at most once.
-        let head = LazyCell::new(head);
+        let head = LazyCell::new(|| {
+            let real = head();
+            given.map_or(real, |given| given.head(real))
+        });
+        let globbed = |glob: &Glob| match given {
+            None => glob.matches(path),
+            Some(given) => given
+                .glob_name()
+                .is_some_and(|name| glob.matches_name(name)),
+        };
+        let path = given.map_or(path, GivenType::name);
         self.rows
             .iter()
             .position(|row| {
                 sets(row)
                     && match &row.matcher {
                         Matcher::User { glob, mime } => {
-                            glob.as_ref().is_none_or(|glob| glob.matches(path))
+                            glob.as_ref().is_none_or(globbed)
                                 && mime.as_ref().is_none_or(|mime| head.mime == Some(mime))
                         }
                         Matcher::Extension(accepts) => path

@@ -57,8 +57,10 @@ filters see.
   they cannot see the change and fix it in the same run. The TUI still
   falls back, and says so. `--emit files` reads the same view (#659). With
   `-` as `PATH`, `--view NAME` works on the whole of stdin (#802): recon
-  reads it to its end, then filters the lines of the view. With no `--view`,
-  the lines of stdin are filtered raw, as they come.
+  reads it to its end, then filters the lines of the view. `--type TYPE`
+  (#518) gives stdin a type, and so the view of the user's own row for that
+  type, by the same rule. With no view, the lines of stdin are filtered raw,
+  as they come.
 
 ## Considered options
 

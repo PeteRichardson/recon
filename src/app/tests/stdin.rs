@@ -11,18 +11,29 @@ use std::time::Instant;
 /// An app over `-`, as `main` builds it, with stdin a pipe the test holds
 /// the writing end of. Drawn once so the view knows its height.
 fn app_over_stdin(name: &str) -> (App<'static>, std::io::PipeWriter, std::path::PathBuf) {
+    app_over_stdin_of(name, |_| {})
+}
+
+/// `app_over_stdin`, with what `set` puts in the configuration.
+pub(super) fn app_over_stdin_of(
+    name: &str,
+    set: impl FnOnce(&mut Config),
+) -> (App<'static>, std::io::PipeWriter, std::path::PathBuf) {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     let file = StdinFile::start(&fixture_dir(name), reader, || {}, false).expect("started");
     let path = file.path().to_path_buf();
     let mut config = Config::default();
+    set(&mut config);
     config.read_stdin_into(&path);
-    let mut app = App::new(&Startup::from(config)).with_stdin(Some(file));
+    let mut startup = Startup::from(config);
+    startup.give_type(false);
+    let mut app = App::new(&startup).with_stdin(Some(file));
     draw(&mut app);
     (app, writer, path)
 }
 
 /// Take what the copy and the tail did until `done`, or fail after 10 s.
-fn until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
+pub(super) fn until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
     let start = Instant::now();
     while !done(app) {
         assert!(start.elapsed() < Duration::from_secs(10), "timed out");

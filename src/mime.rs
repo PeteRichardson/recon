@@ -11,10 +11,10 @@ use std::path::Path;
 pub(crate) const DIRECTORY: &str = "inode/directory";
 
 /// The type of a text file that nothing else names.
-const TEXT: &str = "text/plain";
+pub(crate) const TEXT: &str = "text/plain";
 
 /// The type of a binary file that nothing else names.
-const OCTET_STREAM: &str = "application/octet-stream";
+pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 
 /// The type of the file at `path` whose first bytes are `head`: the type
 /// its magic bytes name, else the type its extension names, else plain
@@ -44,11 +44,24 @@ pub(crate) fn is_known(mime: &str) -> bool {
     }
     infer::is_mime_supported(mime)
         || [TEXT, OCTET_STREAM].contains(&mime)
-        || mime_guess::get_mime_extensions_str(mime).is_some_and(|extensions| {
-            extensions
-                .iter()
-                .any(|extension| mime_guess::from_ext(extension).first_raw() == Some(mime))
-        })
+        || extensions(mime).next().is_some()
+}
+
+/// `mime` as text that lives as long as the program, when `is_known` says
+/// that a file can have it: a type from the command line, which stands
+/// where `of`'s answer does.
+pub(crate) fn known(mime: &str) -> Option<&'static str> {
+    // One short string for each run, so the leak does not grow.
+    is_known(mime).then(|| &*Box::leak(mime.to_string().into_boxed_str()))
+}
+
+/// Each extension whose type is `mime`, as `of` types it.
+pub(crate) fn extensions(mime: &str) -> impl Iterator<Item = &'static str> {
+    mime_guess::get_mime_extensions_str(mime)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(move |extension| mime_guess::from_ext(extension).first_raw() == Some(mime))
 }
 
 #[cfg(test)]

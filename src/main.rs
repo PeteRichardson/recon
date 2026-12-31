@@ -97,6 +97,7 @@ fn main() -> Result<ExitCode> {
     } else {
         None
     };
+    startup.give_type(batch.is_some());
     let config = &startup.config;
     recon::logging::startup_snapshot(&startup);
     match batch {
