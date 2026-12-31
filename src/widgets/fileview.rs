@@ -3,7 +3,7 @@
 #[cfg(test)]
 use crate::document::BINARY_SNIFF_BYTES;
 use crate::lines::Lines;
-use crate::syntax::{Highlighter, Span, Theme};
+use crate::syntax::{Highlighter, Name, Span, Theme};
 use crate::views::Facts;
 use crate::views::read::{self, Contents};
 #[cfg(test)]
@@ -274,6 +274,9 @@ pub(crate) struct FileView<'a> {
     /// file changed even when the notice is dismissed by the same key that
     /// raised it (#120).
     title_accent: bool,
+    /// The code item that holds the cursor, for the title (#797). Set by
+    /// `App` before each frame.
+    code_item: Option<Name>,
     /// A title to show in place of a file's path: `<stdin> (open)` for the
     /// file `-` is copied into (#517).
     title_alias: Option<(PathBuf, String)>,
@@ -586,6 +589,11 @@ impl FileView<'_> {
     /// `title_accent` (#120).
     pub(crate) fn set_title_accent(&mut self, on: bool) {
         self.title_accent = on;
+    }
+
+    /// Name `item` after the path in the title, or nothing (#797).
+    pub(crate) fn set_code_item(&mut self, item: Option<Name>) {
+        self.code_item = item;
     }
 
     /// Whether the pane holds a bounded preview rather than the whole file.
@@ -1690,8 +1698,9 @@ fn zoom_limit(area: Rect, image: &image::DynamicImage, font: ratatui_image::Font
 
 impl FileView<'_> {
     /// The pane's block, `width` columns wide: the path at the left of the
-    /// top border, and the file's date, size and type at the right of it,
-    /// both accented for a frame after a cross-file step. The one place the
+    /// top border with the code item that holds the cursor after it, and the
+    /// file's date, size and type at the right of it. The path and the facts
+    /// are accented for a frame after a cross-file step. The one place the
     /// path is rendered, and the one place a lossy conversion is both
     /// correct and harmless — see the `filename` field.
     fn block(&self, width: u16) -> ratatui::widgets::Block<'static> {
@@ -1700,9 +1709,14 @@ impl FileView<'_> {
             _ => self.filename.display().to_string(),
         };
         let marker = if self.hex { " [hex]" } else { "" };
-        let (title, facts) = title_text(
+        let item = self
+            .code_item
+            .as_ref()
+            .map(|item| (item.parent.as_str(), item.text.as_str()));
+        let Title { left, item, facts } = title_text(
             &path,
             marker,
+            item,
             &self.title_fields,
             usize::from(width.saturating_sub(2)),
         );
@@ -1713,8 +1727,11 @@ impl FileView<'_> {
         } else {
             Style::default()
         };
-        let block =
-            crate::widgets::pane_block(ratatui::text::Line::styled(title, style), self.active);
+        let title = ratatui::text::Line::from(vec![
+            ratatui::text::Span::styled(left, style),
+            ratatui::text::Span::styled(item, CODE_ITEM_STYLE),
+        ]);
+        let block = crate::widgets::pane_block(title, self.active);
         if facts.is_empty() {
             block
         } else {
@@ -1723,22 +1740,58 @@ impl FileView<'_> {
     }
 }
 
-/// The title in `room` columns: `path` and `marker` for the left, and each
-/// of `fields` that fits, joined by `·`, for the right (#467). One column of
-/// border stays between the two, so they never run together.
+/// The code item in the title. A colour of its own, so that it does not read
+/// as part of the path.
+const CODE_ITEM_STYLE: Style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+
+/// What separates the path from the code item in the title.
+const CODE_ITEM_GAP: &str = " › ";
+
+/// The fewest columns a cut name is shown in: one letter and an ellipsis
+/// name nothing.
+const CODE_ITEM_MIN: usize = 4;
+
+/// The parts of the title, as they fit the top border.
+struct Title {
+    /// The path, its marker, and the gap when there is a code item.
+    left: String,
+    item: String,
+    /// At the right end of the border. Empty when no fact fits.
+    facts: String,
+}
+
+/// The title in `room` columns: `path`, `marker` and the code item `item`
+/// (its parent and its name) for the left, and each of `fields` that fits,
+/// joined by `·`, for the right (#467). One column of border stays between
+/// the two, so they never run together.
 ///
 /// Too narrow for all of it, the facts go first, the type before the size
 /// before the date: each says less about which file this is than the one
 /// before it. Then the path is cut from the left, which keeps the file's
-/// name — ratatui would clip from the right and cut the name first.
-fn title_text(path: &str, marker: &str, fields: &[String], room: usize) -> (String, String) {
-    let title = format!("{path}{marker}");
-    let left = UnicodeWidthStr::width(title.as_str());
-    if left > room {
-        let path_room = room.saturating_sub(UnicodeWidthStr::width(marker));
-        let path = crate::widgets::elide_left(path, path_room);
-        return (format!("{path}{marker}"), String::new());
-    }
+/// name — ratatui would clip from the right and cut the name first. Then
+/// the code item loses its parent, and then its end (#797).
+fn title_text(
+    path: &str,
+    marker: &str,
+    item: Option<(&str, &str)>,
+    fields: &[String],
+    room: usize,
+) -> Title {
+    let width = UnicodeWidthStr::width;
+    let path_room = room.saturating_sub(width(marker));
+    let item = item
+        .and_then(|item| {
+            let file = path.rfind('/').map_or(width(path), |slash| {
+                width(path).min(1 + width(&path[slash..]))
+            });
+            fit_code_item(item, path_room.saturating_sub(file + width(CODE_ITEM_GAP)))
+        })
+        .unwrap_or_default();
+    let gap = if item.is_empty() { "" } else { CODE_ITEM_GAP };
+    let path =
+        crate::widgets::elide_left(path, path_room.saturating_sub(width(gap) + width(&item)));
+    let left = format!("{path}{marker}{gap}");
+    let taken = width(&left) + width(&item);
     let mut facts = String::new();
     for field in fields {
         let longer = if facts.is_empty() {
@@ -1746,12 +1799,22 @@ fn title_text(path: &str, marker: &str, fields: &[String], room: usize) -> (Stri
         } else {
             format!("{facts} · {field}")
         };
-        if left + 1 + UnicodeWidthStr::width(longer.as_str()) > room {
+        if taken + 1 + width(&longer) > room {
             break;
         }
         facts = longer;
     }
-    (title, facts)
+    Title { left, item, facts }
+}
+
+/// The qualified name in `room` columns, or as much of the name as fits.
+fn fit_code_item((parent, name): (&str, &str), room: usize) -> Option<String> {
+    let qualified = format!("{parent}{name}");
+    if UnicodeWidthStr::width(qualified.as_str()) <= room {
+        return Some(qualified);
+    }
+    let whole = UnicodeWidthStr::width(name) <= room;
+    (whole || room >= CODE_ITEM_MIN).then(|| crate::widgets::elide_right(name, room))
 }
 
 /// Widget impl for `FileView`
@@ -2838,6 +2901,45 @@ mod tests {
         assert_eq!(elided, format!("…{}", &path[path.len() - 17..]), "{elided}");
         assert!(elided.ends_with("title_narrow.rs"), "{elided}");
         assert_eq!(facts, "");
+    }
+
+    /// The code item comes after the path. Too narrow for all of it, the
+    /// facts go first, then the start of the path, then the parent, then the
+    /// end of the name. The file's name stays.
+    #[test]
+    fn a_narrow_title_keeps_the_file_name_and_the_code_item() {
+        let fields = ["DATE".to_string(), "SIZE".to_string()];
+        let item = Some(("App::", "status_text"));
+        for (room, left, name, facts) in [
+            (
+                49,
+                "/src/app/status.rs › ",
+                "App::status_text",
+                "DATE · SIZE",
+            ),
+            (48, "/src/app/status.rs › ", "App::status_text", "DATE"),
+            (42, "/src/app/status.rs › ", "App::status_text", "DATE"),
+            (41, "/src/app/status.rs › ", "App::status_text", ""),
+            (37, "/src/app/status.rs › ", "App::status_text", ""),
+            (36, "…rc/app/status.rs › ", "App::status_text", ""),
+            (30, "…/status.rs › ", "App::status_text", ""),
+            (29, "…/app/status.rs › ", "status_text", ""),
+            (25, "…/status.rs › ", "status_text", ""),
+            (24, "…/status.rs › ", "status_te…", ""),
+            (18, "…/status.rs › ", "sta…", ""),
+            (17, "…rc/app/status.rs", "", ""),
+        ] {
+            let title = title_text("/src/app/status.rs", "", item, &fields, room);
+            assert_eq!(
+                (
+                    title.left.as_str(),
+                    title.item.as_str(),
+                    title.facts.as_str()
+                ),
+                (left, name, facts),
+                "at {room}"
+            );
+        }
     }
 
     /// Whether any cell in row `y` carries `colour` as its foreground.

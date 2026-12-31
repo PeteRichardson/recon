@@ -1,4 +1,4 @@
-//! The status line names the code item that holds the cursor (#797).
+//! The top border names the code item that holds the cursor (#797).
 
 use super::definition::app_over_source;
 use super::*;
@@ -15,11 +15,11 @@ fn scanned(app: &mut App) {
     }
 }
 
-/// The name on the status line: the part in the style of the name.
+/// The name on the top border of the file view: the part in its style.
 fn named(app: &mut App) -> String {
     let buf = frame_in(app, AREA);
-    (0..AREA.width)
-        .map(|x| &buf[(x, AREA.height - 1)])
+    (app.view_area.left()..app.view_area.right())
+        .map(|x| &buf[(x, 0)])
         .filter(|cell| cell.fg == Color::Yellow)
         .map(ratatui::buffer::Cell::symbol)
         .collect()
@@ -38,7 +38,7 @@ fn main() {
 ";
 
 #[test]
-fn the_status_line_starts_with_the_code_item_that_holds_the_cursor() {
+fn the_top_border_names_the_code_item_that_holds_the_cursor() {
     let mut app = app_over_source("code_item_cursor", "one.rs", SOURCE);
     scanned(&mut app);
 
@@ -54,7 +54,9 @@ fn the_status_line_starts_with_the_code_item_that_holds_the_cursor() {
             "", "", "helper", "helper", "helper", "", "main", "main", "main"
         ]
     );
-    assert!(status_line(&mut app).starts_with("main   "));
+    let top = rendered_in(&mut app, AREA);
+    let top = top.lines().next().unwrap_or_default();
+    assert!(top.contains("one.rs › main"), "{top}");
 }
 
 /// The file shows before its scan runs: the load starts nothing, and the
@@ -82,9 +84,6 @@ fn a_jump_gives_the_code_item_it_lands_in() {
     key(&mut app, KeyCode::Char('D'));
 
     assert_eq!(cursor_source(&app), 2);
-    // The report of the jump has the row until the next key.
-    assert_eq!(named(&mut app), "");
-    key(&mut app, KeyCode::Char('l'));
     assert_eq!(named(&mut app), "helper");
 }
 
@@ -104,9 +103,10 @@ fn a_filter_that_hides_lines_does_not_move_the_name() {
     assert_eq!(named(&mut app), "main");
 }
 
-/// A walk through the explorer scans nothing and names nothing.
+/// A walk through the explorer scans nothing and names nothing. A file that
+/// had the focus keeps its name until another file shows.
 #[test]
-fn only_a_file_view_with_the_focus_has_a_name() {
+fn only_a_file_that_had_the_focus_has_a_name() {
     let mut app = app_over_source("code_item_focus", "one.rs", SOURCE);
     app.focus = Focus::Explorer;
     for _ in 0..3 {
@@ -120,7 +120,16 @@ fn only_a_file_view_with_the_focus_has_a_name() {
     scanned(&mut app);
     assert_eq!(named(&mut app), "main");
     app.focus = Focus::Explorer;
-    assert_eq!(named(&mut app), "");
+    assert_eq!(named(&mut app), "main");
+
+    let path = app.view.filename().to_path_buf();
+    let other = path.with_file_name("two.rs");
+    fs::write(&other, SOURCE).expect("write fixture");
+    for preview in [other, path] {
+        app.perform_widget_action(Action::Preview(preview));
+        app.document.scanned_code_items();
+        assert_eq!(named(&mut app), "");
+    }
 }
 
 #[test]
@@ -171,35 +180,4 @@ fn a_followed_file_is_not_scanned() {
 
     ctrl(&mut app, KeyCode::Char('t'));
     scanned(&mut app);
-}
-
-/// The counts keep every column: the directory goes first, then the parent,
-/// then the end of the name, then the name.
-#[test]
-#[cfg(feature = "tree-sitter")]
-fn a_narrow_status_line_cuts_the_name_and_not_the_counts() {
-    let body = "impl App {\n    fn status_text(&self) {\n        one();\n    }\n}\n";
-    let mut app = app_over_source("code_item_narrow", "one.rs", body);
-    app.add_filter("one").expect("valid");
-    app.refresh_view();
-    scanned(&mut app);
-    super::definition::cursor_to(&mut app, 2, 0);
-    let counts = "1 filter   5/5 lines shown";
-
-    let wide = status_line(&mut app);
-    assert!(
-        wide.starts_with(&format!("App::status_text   {counts}  ")),
-        "{wide}"
-    );
-    for (width, want) in [
-        (45, format!("App::status_text   {counts}")),
-        (44, format!("status_text   {counts}")),
-        (40, format!("status_text   {counts}")),
-        (39, format!("status_te…   {counts}")),
-        (33, format!("sta…   {counts}")),
-        (32, counts.to_string()),
-    ] {
-        let line = status_line_at(&mut app, width);
-        assert!(line.starts_with(&want), "at {width}: {line:?}");
-    }
 }

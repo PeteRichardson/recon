@@ -98,6 +98,31 @@ pub(crate) fn elide_left(text: &str, width: usize) -> String {
     format!("…{}", &text[start..])
 }
 
+/// Shorten `text` to `width` columns by dropping characters from the
+/// *right*, marking the cut with a trailing `…`: the start of a sentence is
+/// what says what it is about. Columns, not `char`s, as in
+/// `elide_left`.
+pub(crate) fn elide_right(text: &str, width: usize) -> String {
+    if unicode_width::UnicodeWidthStr::width(text) <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let budget = width - 1;
+    let mut taken = 0;
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        if taken + w > budget {
+            break;
+        }
+        taken += w;
+        end = index + ch.len_utf8();
+    }
+    format!("{}…", &text[..end])
+}
+
 /// A request raised by a widget that only `App` can carry out, because it
 /// needs to reach a sibling widget.
 #[derive(Debug, Clone, PartialEq, Eq)]

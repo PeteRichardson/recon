@@ -439,8 +439,8 @@ pub struct Config {
     #[arg(skip)]
     pub center_jumps: Option<bool>,
 
-    /// Whether the status line shows the name of the code item that holds
-    /// the cursor (#797). `None` is unset: `code_item` resolves it.
+    /// Whether the file view's title shows the name of the code item that
+    /// holds the cursor (#797). `None` is unset: `code_item` resolves it.
     /// File-only, like `center_jumps`.
     #[arg(skip)]
     pub code_item: Option<bool>,
@@ -2504,8 +2504,8 @@ impl Config {
         self.center_jumps.unwrap_or(true)
     }
 
-    /// Whether the status line names the code item that holds the cursor —
-    /// on unless the file says otherwise. Beside `center_jumps` for the same
+    /// Whether the file view's title names the code item that holds the
+    /// cursor — on unless the file says otherwise. Beside `center_jumps` for the same
     /// reason.
     #[must_use]
     pub fn code_item(&self) -> bool {
