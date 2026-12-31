@@ -5,6 +5,9 @@
 //! kind of view, recon copies stdin into a file in `$TMPDIR` as it comes
 //! and opens that file with follow mode on. A thread does the copy, so a
 //! slow or endless writer never blocks a frame.
+//!
+//! Batch mode reads stdin itself, except with a `--view`, which reads a file
+//! too: `WholeCopy` is all of stdin in one (#802).
 
 use crate::config::Config;
 use std::fs::{File, OpenOptions};
@@ -189,6 +192,62 @@ fn copy(mut stdin: impl Read, mut file: impl Write, shared: &Mutex<Shared>, clos
         while copied >= next {
             lock(shared).milestones.push(next);
             next = next.saturating_mul(10);
+        }
+    }
+}
+
+/// All of stdin, copied into a file in `$TMPDIR` for the view of a batch run
+/// (#802). The file is deleted when this is dropped.
+#[derive(Debug)]
+pub(crate) struct WholeCopy(PathBuf);
+
+impl WholeCopy {
+    /// Copy `stdin` to its end, its bytes unchanged.
+    pub(crate) fn of(mut stdin: impl Read) -> io::Result<Self> {
+        let dir = std::env::temp_dir();
+        let (path, mut file) = create(&dir).map_err(|err| {
+            io::Error::other(format!("cannot make a copy in {}: {err}", dir.display()))
+        })?;
+        let copy = Self(path);
+        delete_on_signal(copy.path())?;
+        io::copy(&mut stdin, &mut file)?;
+        Ok(copy)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Delete `path` when a SIGINT or a SIGTERM ends the process, which then
+/// dies of the signal as it does with no handler: `Drop` does not run then,
+/// and what came down the pipe can be private. A thread waits for the
+/// signal, as the read of stdin can block for as long as the writer likes.
+#[cfg(unix)]
+fn delete_on_signal(path: &Path) -> io::Result<()> {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM])?;
+    let path = path.to_path_buf();
+    std::thread::Builder::new()
+        .name("recon-stdin-signal".to_string())
+        .spawn(move || {
+            for signal in signals.forever() {
+                let _ = std::fs::remove_file(&path);
+                let _ = signal_hook::low_level::emulate_default_handler(signal);
+            }
+        })?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn delete_on_signal(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+impl Drop for WholeCopy {
+    fn drop(&mut self) {
+        if let Err(err) = std::fs::remove_file(&self.0) {
+            log::warn!("stdin: cannot delete {}: {err}", self.0.display());
         }
     }
 }

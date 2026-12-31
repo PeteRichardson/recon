@@ -1293,7 +1293,7 @@ pub enum ConfigError {
     /// mode (#651): there is nothing to filter.
     ViewWithoutLines(String),
     /// `--view`, not `raw`, on a batch run that reads the raw lines
-    /// (#651): the flag or input that reads them.
+    /// (#651): the flag that reads them.
     ViewOnRawRun(&'static str),
     /// `--follow` with a directory: follow mode follows one file (#493).
     FollowNeedsOneFile,
@@ -1967,7 +1967,6 @@ impl Config {
         }
         let raw_run = match self.emit {
             _ if self.follow => "--follow",
-            _ if self.path_is_stdin() => "- as PATH",
             Some(crate::emit::Emit::Cwd) => "--emit cwd",
             _ => return Ok(Some(view)),
         };
@@ -2740,6 +2739,15 @@ mod tests {
             choice(&["--view", "cmd", "a.log"], true),
             Ok(table.view_named("cmd"))
         );
+        // Stdin is read to its end, then shown in the view (#802).
+        assert_eq!(
+            choice(&["--view", "cmd", "-"], true),
+            Ok(table.view_named("cmd"))
+        );
+        assert_eq!(
+            choice(&["--view", "image", "-"], true),
+            Err("--view image shows no lines, which batch mode needs".to_string())
+        );
         let unknown = choice(&["--view", "nope", "a.log"], false).expect_err("refused");
         assert!(
             unknown.starts_with("unknown view \"nope\"; the views are: raw, table, hex, image")
@@ -2756,7 +2764,7 @@ mod tests {
         );
         for (args, flag) in [
             (&["--view", "cmd", "-f", "a.log"][..], "--follow"),
-            (&["--view", "cmd", "-"][..], "- as PATH"),
+            (&["--view", "cmd", "-f", "-"][..], "--follow"),
             (
                 &["--view", "cmd", "--emit", "cwd", "a.log"][..],
                 "--emit cwd",
